@@ -105,6 +105,7 @@ html, body {
 #dialog[hidden] { display: none; }
 #dialogHeader {
   flex: 0 0 34px;
+  cursor: move;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -172,6 +173,19 @@ html, body {
 .history-item.role-assistant .history-text { background: rgba(23, 50, 77, 0.06); }
 .history-text.expanded { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .history-note { font-size: 11px; color: #b44040; padding: 0 2px; }
+.history-more {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: #4f8fc8;
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.history-more:hover { text-decoration: underline; }
+.history-more[hidden] { display: none; }
+
 .history-empty { color: #6b7f96; font-size: 12px; text-align: center; padding: 14px 0; }
 #dialogFooter {
   flex: 0 0 auto;
