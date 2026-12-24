@@ -1,0 +1,10 @@
+data/
+dist/
+logs/
+*.log
+window.json
+.runtime/
+.user-data/
+release-out/
+release-output/
+.DS_Store
