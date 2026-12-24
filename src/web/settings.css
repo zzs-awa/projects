@@ -1,0 +1,132 @@
+/*
+ * 桌宠 —— 设置页样式
+ *
+ * 变量、基础控件与布局排法照搬自 dsh-pet-so1-interactions-main 仓库内
+ *   so1_dafeiyu_inbox/component/shell-ui.css
+ *   so1_dafeiyu_inbox/component/life-ui.css
+ * 该仓库为 MIT License（Copyright (c) 2026 dsh-pet-inbox contributors），
+ * 本文件仅复制样式到本仓库并做设置页所需扩展，不直接引用外部路径。
+ *
+ * 排版约定：整页随宿主宽度伸缩，不写死列数；窄到一列时自动折行。
+ */
+:root {
+  color-scheme: light;
+  font: 14px/1.5 "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  color: #263449;
+  background: #f5f7fb;
+  --surface: #fff;
+  --canvas: #f5f7fb;
+  --ink: #263449;
+  --muted: #57677d;
+  --line: #dce4ef;
+  --accent: #2457b5;
+  --accent-soft: #e9f1ff;
+  --hover: #f1f6ff;
+  --radius: 8px;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { min-height: 100%; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+button, select, input, textarea {
+  font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px;
+}
+button, summary, select { cursor: pointer; }
+button:hover, summary:hover { background: var(--hover); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button[aria-pressed="true"], .primary {
+  background: var(--accent-soft); border-color: #bfd2f3; color: var(--accent); font-weight: 600;
+}
+input[type="checkbox"], input[type="range"] { accent-color: var(--accent); }
+a { color: var(--accent); }
+
+/* 整页：随插件页面伸缩，两边留白跟着宽度走 */
+.life-panel {
+  width: 100%; max-width: 860px; margin: 0 auto;
+  padding: clamp(10px, 2.2vw, 22px) clamp(10px, 2.6vw, 22px);
+}
+
+/* 页头：左边品牌，右边按钮，窄了自动上下排 */
+.page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.fish-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.fish-logo {
+  width: 40px; height: 40px; object-fit: contain; flex: 0 0 40px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--hover); padding: 2px;
+}
+.fish-brand h1 { margin: 0; font-size: 19px; line-height: 1.35; font-weight: 650; }
+.life-panel small { display: block; color: var(--muted); line-height: 1.55; }
+.life-panel .sub { color: var(--muted); }
+
+/* 页签：占满一行，多了折行 */
+.life-panel nav {
+  position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px;
+  background: var(--canvas); padding-block: 10px; margin-top: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.life-panel nav button { padding: 6px 14px; }
+
+/* 字段块：列数自适应，窄了退回一列 */
+.life-panel fieldset { min-inline-size: 0; }
+.life-options {
+  display: grid; gap: 10px 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  margin: 14px 0 0; padding: 10px 13px 12px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface);
+}
+.life-options legend { padding-inline: 4px; font-weight: 600; }
+.life-options small, .life-options .wide { grid-column: 1 / -1; }
+
+/* 带输入的字段：名称加粗在上，控件在下 */
+.field-label { display: grid; gap: 4px; align-content: start; font-weight: 600; }
+.field-label select, .field-label input { width: 100%; min-width: 0; font-weight: 400; }
+
+/* 勾选项：一行占满，说明小灰字跟在下面 */
+.life-options label.check {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-start;
+  gap: 4px 8px; cursor: pointer;
+}
+.life-options label.check input[type="checkbox"] { width: 15px; height: 15px; margin: 2px 0 0; flex: 0 0 15px; }
+.life-options label.check small { flex: 1 0 100%; margin-left: 23px; }
+.life-options .hint { grid-column: 1 / -1; color: var(--muted); }
+.life-options .hint strong { color: var(--accent); }
+
+/* 精选动作那一块 */
+.featured .search { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; }
+.featured .search input { flex: 1; min-width: 0; }
+.action-list {
+  grid-column: 1 / -1; max-height: 260px; overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; background: var(--canvas);
+}
+.action-group { margin: 6px 0 8px; }
+.action-group h3 {
+  margin: 0 0 4px; font-size: 12px; color: var(--muted); font-weight: 600;
+  position: sticky; top: -6px; background: var(--canvas); padding: 4px 0;
+}
+.action-group .items { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 10px; }
+.action-group label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.action-group label input { width: 14px; height: 14px; margin: 0; flex: 0 0 14px; }
+.action-empty { color: var(--muted); padding: 8px 4px; }
+
+/* 关于页：长路径要能折行 */
+.about p { margin: 4px 0; grid-column: 1 / -1; overflow-wrap: anywhere; }
+.about code { background: var(--canvas); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+
+/* 按钮行（页头右侧） */
+.life-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
+#saveStatus { font-size: 13px; color: var(--accent); }
+#saveStatus:empty { display: none; }
+#saveStatus[data-tone="error"] { color: #b44040; }
+#saveStatus[data-tone="ok"] { color: #2f7d4f; }
+
+/* 很窄的时候：页头按钮靠左，省点地方 */
+@media (max-width: 520px) {
+  .life-actions { justify-content: flex-start; }
+}
+@media (max-height: 520px) { .life-panel { padding-block: 12px; } }
+
+/* 桌面端运行环境卡片 */
+.desktop-runtime .runtime-wide { margin: 4px 0; grid-column: 1 / -1; overflow-wrap: anywhere; }
+.desktop-runtime .life-actions { grid-column: 1 / -1; justify-content: flex-start; }

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>鲸语· 桌宠</title>
+  <link rel="stylesheet" href="/plugins/dafeiyu/settings.css">
+</head>
+<body>
+  <main class="life-panel">
+    <form id="settingsForm" novalidate>
+      <!-- 页头：左品牌、右按钮；窄屏自动上下排 -->
+      <header class="page-head">
+        <div class="fish-brand">
+          <img class="fish-logo" id="brandLogo" alt="" src="/plugins/dafeiyu/avatar">
+          <div>
+            <h1>鲸语· 桌宠</h1>
+            <small class="sub">桌面上的陪伴， WhaleLife专属</small>
+          </div>
+        </div>
+        <div class="life-actions">
+          <button type="submit" class="primary" id="saveBtn">保存</button>
+          <button type="button" id="resetBtn">恢复默认</button>
+          <button type="button" id="refreshBtn">刷新状态</button>
+          <span id="saveStatus" role="status" aria-live="polite"></span>
+        </div>
+      </header>
+
+      <!-- 四个页签：外观 / 交互 / 对话 / 关于 -->
+      <nav id="tabs" aria-label="设置分类">
+        <button type="button" data-tab="appearance" aria-pressed="true">外观</button>
+        <button type="button" data-tab="interaction" aria-pressed="false">交互</button>
+        <button type="button" data-tab="dialog" aria-pressed="false">对话</button>
+        <button type="button" data-tab="about" aria-pressed="false">关于</button>
+      </nav>
+
+      <section data-panel="appearance">
+        <fieldset class="life-options">
+          <legend>外观</legend>
+          <label class="field-label" for="pack">立绘 / 动作包
+            <select id="pack"></select>
+          </label>
+          <label class="field-label" for="scale">缩放（0.5–1.5）
+            <input id="scale" type="number" min="0.5" max="1.5" step="0.05" inputmode="decimal">
+          </label>
+          <label class="check"><input id="alwaysOnTop" type="checkbox"> 窗口置顶
+            <small>开着时立绘和气泡始终压在其它窗口上面。</small>
+          </label>
+          <small class="wide">缩放或换动作包后，窗口尺寸、气泡贴边方向、溜达范围和立绘命中区都会重新计算。</small>
+        </fieldset>
+        <fieldset class="life-options desktop-runtime">
+          <legend>桌面端运行环境</legend>
+          <p class="runtime-wide">运行状态：<span id="electronStatus">读取中…</span></p>
+          <div class="life-actions">
+            <button type="button" class="primary" id="launchPetBtn">安装运行时并启动</button>
+            <button type="button" id="restartPetBtn">重启皮套</button>
+          </div>
+          <small class="wide">桌面端程序与全部动作素材已随插件包安装；首次使用会自动从 Electron 官方 Release 下载运行时并校验 SHA-256（约 151MB），完成后自动拉起立绘。</small>
+        </fieldset>
+      </section>
+
+      <section data-panel="interaction" hidden>
+        <fieldset class="life-options">
+          <legend>交互</legend>
+          <label class="check"><input id="touch" type="checkbox"> 摸头
+            <small>左键双击立绘：随机换个动作，并让冬冬说一句短话（8 秒冷却内只换动作）。</small>
+          </label>
+          <label class="check"><input id="contextMenu" type="checkbox"> 右键菜单
+            <small>右键单击立绘：弹出精选动作菜单，点一个播一轮就回待机。</small>
+          </label>
+          <label class="check"><input id="idleWalk" type="checkbox"> 闲时溜达
+            <small>3 分钟无交互，且没有气泡、对话框、菜单或拖动时，在当前屏幕里走两步。</small>
+          </label>
+        </fieldset>
+        <fieldset class="life-options featured">
+          <legend>精选动作</legend>
+          <label class="search">搜索
+            <input id="actionSearch" type="search" placeholder="按动作名或分类搜索">
+          </label>
+          <div id="featuredList" class="action-list" role="group" aria-label="精选动作列表"></div>
+          <small id="featuredCount"></small>
+        </fieldset>
+      </section>
+
+      <section data-panel="dialog" hidden>
+        <fieldset class="life-options">
+          <legend>对话气泡</legend>
+          <label class="field-label" for="bubbleMaxChars">气泡字数上限（200–800）
+            <input id="bubbleMaxChars" type="number" min="200" max="800" step="1" inputmode="numeric">
+          </label>
+          <label class="field-label" for="dwellMultiplier">停留时长倍率（0.5–2.0）
+            <input id="dwellMultiplier" type="number" min="0.5" max="2" step="0.05" inputmode="decimal">
+          </label>
+          <small class="wide hint"><strong>调大会被 60 秒预算截断：</strong>单批次累计停留不超过 60 秒，超出部分改用「（以下略，全文在 WhaleLife）」收尾，固定停 2.5 秒。默认 400 字刚好在预算内；调大字数上限只会被截断，除非同时降低停留倍率。</small>
+          <label class="field-label" for="historyFirstPage">历史首屏条数（1–20）
+            <input id="historyFirstPage" type="number" min="1" max="20" step="1" inputmode="numeric">
+          </label>
+          <small class="wide">翻页固定每次 20 条；单条超过 8000 字会截断并提示去 WhaleLife 看原文。</small>
+        </fieldset>
+      </section>
+
+      <section data-panel="about" hidden>
+        <fieldset class="life-options about">
+          <legend>关于</legend>
+          <p>版本：<span id="aboutVersion">-</span></p>
+          <p>日志路径：<code id="aboutLog">-</code></p>
+          <p>端口：<span id="aboutPort">-</span></p>
+          <p>连接状态：<span id="aboutConn">-</span></p>
+          <p>数据目录：<code id="aboutData">-</code></p>
+          <small>关于页不显示 token。设置只影响桌面表现和气泡配置，不放插件权限；端口首选值、token 路径和固定权限仍在插件配置里定死。</small>
+        </fieldset>
+      </section>
+    </form>
+  </main>
+  <script src="/plugins/dafeiyu/settings.js" defer></script>
+</body>
+</html>

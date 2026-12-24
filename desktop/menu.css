@@ -1,0 +1,33 @@
+/*! Copyright (c) 2026 iinukami and contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+ */
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent;
+  font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  user-select: none;
+}
+#menu {
+  width: 100%; height: 100%;
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 6px 22px rgba(20, 40, 80, 0.22);
+  display: flex; flex-direction: column; gap: 2px;
+  color: #17324d; font-size: 13px;
+  overflow: hidden;
+}
+.menu-item {
+  height: 32px; flex: 0 0 32px;
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 9px; border: 0; border-radius: 8px;
+  background: transparent; color: inherit; font: inherit; text-align: left;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.menu-item:hover, .menu-item:focus-visible { background: rgba(36, 87, 181, 0.1); outline: none; }
+.menu-item .cat { color: #6b7f96; font-size: 11px; flex: 0 0 auto; }
+.menu-empty {
+  height: 40px; display: flex; align-items: center; justify-content: center;
+  color: #6b7f96; font-size: 12px;
+}
