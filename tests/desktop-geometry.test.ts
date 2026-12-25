@@ -100,3 +100,49 @@ test("给了 pin 时窗口照样包住立绘与对话框", () => {
   assert.equal(layout.window.x + layout.sprite.x, ANCHOR.x);
   assert.equal(layout.window.y + layout.sprite.y, ANCHOR.y);
 });
+
+test("dialogMaxSize 与 computeLayout 的尺寸夹取完全一致", () => {
+  const small = { x: 0, y: 0, width: 300, height: 200 }; // 小于 DIALOG_MIN
+  assert.deepEqual(geometry.dialogMaxSize(small), { w: 300, h: 200 });
+  assert.deepEqual(geometry.dialogMaxSize(WA), { w: WA.width, h: WA.height });
+  for (const area of [small, WA, { x: 40, y: 20, width: 900, height: 600 }]) {
+    const max = geometry.dialogMaxSize(area);
+    const layout = geometry.computeLayout({
+      ...base,
+      workArea: area,
+      dialog: { w: 99999, h: 99999 },
+    });
+    assert.equal(layout.dialog.width, max.w);
+    assert.equal(layout.dialog.height, max.h);
+  }
+  // 无工作区时不限制
+  assert.deepEqual(geometry.dialogMaxSize(null), { w: Number.MAX_SAFE_INTEGER, h: Number.MAX_SAFE_INTEGER });
+});
+
+test("clampPinToWorkArea 把 pin 夹到指定屏工作区，坏值返回 null", () => {
+  assert.deepEqual(geometry.clampPinToWorkArea({ x: -500, y: -500 }, WA), { x: 0, y: 0 });
+  assert.deepEqual(geometry.clampPinToWorkArea({ x: 1e308, y: 1e308 }, WA), { x: WA.width, y: WA.height });
+  const shifted = { x: 1920, y: 100, width: 1280, height: 900 };
+  assert.deepEqual(geometry.clampPinToWorkArea({ x: 1000, y: 1000 }, shifted), { x: 1920, y: 1000 });
+  for (const bad of [null, undefined, "pinned", 42, { x: NaN, y: 10 }, { x: "abc", y: 1 }]) {
+    assert.equal(geometry.clampPinToWorkArea(bad, WA), null);
+  }
+  assert.equal(geometry.clampPinToWorkArea({ x: 10, y: 10 }, null), null);
+});
+
+test("尺寸上限与 pin 夹取共用同一 workArea 时，拉到极限不越界也不跳变", () => {
+  const area = { x: 100, y: 50, width: 800, height: 600 };
+  const max = geometry.dialogMaxSize(area);
+  const pin = geometry.clampPinToWorkArea({ x: 1e308, y: 1e308 }, area);
+  const layout = geometry.computeLayout({
+    ...base,
+    workArea: area,
+    dialog: { w: 99999, h: 99999 },
+    dialogPin: pin,
+  });
+  const rect = screenDialog(layout);
+  assert.equal(rect.w, max.w);
+  assert.equal(rect.h, max.h);
+  assert.ok(rect.x >= area.x && rect.x + rect.w <= area.x + area.width);
+  assert.ok(rect.y >= area.y && rect.y + rect.h <= area.y + area.height);
+});

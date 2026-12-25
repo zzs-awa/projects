@@ -563,8 +563,10 @@ function applyWindowBounds(bounds) {
 function relayout() {
   if (!win || win.isDestroyed()) return;
   let layout;
+  let layoutWorkArea;
   if (peek) {
     const display = displayById(peek.displayId);
+    layoutWorkArea = display.workArea;
     layout = geometry.computePeekLayout({
       side: peek.side,
       along: peek.along,
@@ -575,6 +577,7 @@ function relayout() {
     });
   } else {
     const display = displayForAnchor();
+    layoutWorkArea = display.workArea;
     layout = geometry.computeLayout({
       anchor,
       workArea: display.workArea,
@@ -591,6 +594,7 @@ function relayout() {
   applyWindowBounds(layout.window);
   sendToRenderer("pet:layout", {
     window: layout.window,
+    workArea: layoutWorkArea,
     sprite: layout.sprite,
     bubble: layout.bubble,
     summary: layout.summary,
@@ -1052,20 +1056,14 @@ ipcMain.on("pet:measure", (_event, payload) => {
   layoutSizes.summary = clean(payload.summary);
   const dialog = clean(payload.dialog);
   if (dialog) {
-    // 失败路径：尺寸夹到当前屏工作区（换屏/缩放/异常输入报来超大值时，
-    // 别让 renderer 的 dialogW 和这里存的 dialogSize、和 computeLayout 再夹一次的结果三者对不上）。
+    // 失败路径：尺寸夹到立绘所在屏工作区——必须与 relayout() 传给 computeLayout 的 workArea
+    // 是同一份，否则 dialogPin 在别的屏时会出现「尺寸按 A 屏夹、位置按 B 屏夹」的错配。
     let area = null;
-    try {
-      const display = dialogPin
-        ? screen.getDisplayNearestPoint({ x: dialogPin.x, y: dialogPin.y })
-        : displayForAnchor();
-      area = display && display.workArea;
-    } catch { area = null; }
-    const maxW = area ? Math.max(geometry.DIALOG_MIN_W, area.width) : Number.MAX_SAFE_INTEGER;
-    const maxH = area ? Math.max(geometry.DIALOG_MIN_H, area.height) : Number.MAX_SAFE_INTEGER;
+    try { area = displayForAnchor().workArea; } catch { area = null; }
+    const max = geometry.dialogMaxSize(area);
     dialogSize = {
-      w: Math.min(Math.max(geometry.DIALOG_MIN_W, dialog.w), maxW),
-      h: Math.min(Math.max(geometry.DIALOG_MIN_H, dialog.h), maxH),
+      w: Math.min(Math.max(geometry.DIALOG_MIN_W, dialog.w), max.w),
+      h: Math.min(Math.max(geometry.DIALOG_MIN_H, dialog.h), max.h),
     };
   }
   relayout();
@@ -1106,17 +1104,12 @@ ipcMain.on("pet:dialog-pin", (_event, payload) => {
     const x = Number(payload.x);
     const y = Number(payload.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return; // 坏数据忽略，沿用原状态
-    // 夹到所有屏幕工作区的并集里：异常大的数值（1e308 之类）别原样传给 getDisplayNearestPoint。
-    let cx = Math.round(x);
-    let cy = Math.round(y);
-    try {
-      const union = geometry.workAreaUnion(screen.getAllDisplays().map((item) => ({ workArea: item.workArea })));
-      if (union) {
-        cx = clamp(cx, union.x, union.x + union.width);
-        cy = clamp(cy, union.y, union.y + union.height);
-      }
-    } catch { /* 取不到屏幕信息就按原值存 */ }
-    dialogPin = { x: cx, y: cy };
+    // 夹到立绘所在屏工作区（与 relayout / pet:measure 同一份）：异常大的数值
+    // （1e308 之类）别原样传给 computeLayout，也不跨屏乱钉。
+    let pin = null;
+    try { pin = geometry.clampPinToWorkArea({ x, y }, displayForAnchor().workArea); } catch { pin = null; }
+    if (!pin) return; // 取不到工作区或坏数据：沿用原状态
+    dialogPin = pin;
   } else {
     return;
   }

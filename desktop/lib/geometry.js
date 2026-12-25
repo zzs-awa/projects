@@ -340,6 +340,40 @@ function workAreaUnion(displays) {
 }
 
 /**
+ * 对话框尺寸上限：必须与 computeLayout 内 dw/dh 的夹取完全一致，
+ * 否则 renderer 的 dialogW/H、主进程 dialogSize、computeLayout 结果三者会越拉越偏。
+ * @param {{x:number,y:number,width:number,height:number}|null} area 目标屏工作区
+ */
+function dialogMaxSize(area) {
+  const a = area ? normalizeWorkArea(area) : null;
+  // 返回工作区宽高本身；最小尺寸由调用方先 Math.max(MIN_W, w) 再 Math.min(..., max.w)，
+  // 与 computeLayout 的 dw/dh 夹取顺序完全一致（工作区比最小尺寸还小时也一致）。
+  return {
+    w: a ? a.width : Number.MAX_SAFE_INTEGER,
+    h: a ? a.height : Number.MAX_SAFE_INTEGER,
+  };
+}
+
+/**
+ * 把手动 pin 夹到指定屏工作区（含右/下边界）：异常大的数值别原样传给 getDisplayNearestPoint，
+ * 且与 computeLayout 使用同一份 workArea，避免尺寸按 A 屏夹、位置按 B 屏夹。
+ * @param {{x:number,y:number}|null} pin
+ * @param {{x:number,y:number,width:number,height:number}|null} area
+ * @returns {{x:number,y:number}|null} 非法 pin 或取不到工作区时返回 null
+ */
+function clampPinToWorkArea(pin, area) {
+  const a = area ? normalizeWorkArea(area) : null;
+  if (!a || !pin || typeof pin !== "object") return null;
+  const x = Number(pin.x);
+  const y = Number(pin.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return {
+    x: clamp(Math.round(x), a.x, a.x + a.width),
+    y: clamp(Math.round(y), a.y, a.y + a.height),
+  };
+}
+
+/**
  * 拖动松手后的落点判定：
  * - 立绘完全在桌面（所有屏幕工作区并集）内 → inside（夹回桌面）；
  * - 只探出一点（不足 30%）→ inside 夹回；
@@ -402,4 +436,5 @@ module.exports = {
   DIALOG_MIN_W, DIALOG_MIN_H, DIALOG_DEFAULT_W, DIALOG_DEFAULT_H,
   PEEK_HEAD_RATIO, PEEK_SIDE_RATIO, PEEK_DROP_THRESHOLD, PEEK_BACK_RATIO, PEEK_FRONT_RATIO,
   clamp, spriteSize, overlapArea, computeLayout, computePeekLayout, workAreaUnion, classifyDrop,
+  dialogMaxSize, clampPinToWorkArea,
 };

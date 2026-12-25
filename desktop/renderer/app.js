@@ -57,6 +57,7 @@ let statusTimer = null;
 let resizing = null;
 let moving = null; // 拖标题栏移动对话框：{ startX, startY, x, y }（屏幕坐标）
 let windowOrigin = { x: 0, y: 0 }; // 最近一次 layout.window 的屏幕坐标（算对话框屏幕坐标用）
+let dialogWorkArea = null; // 主进程下发的当前屏工作区（拉伸上限与 computeLayout 用同一份）
 
 // 菜单 / 手势 / 溜达
 let menuOpen = false;
@@ -120,6 +121,7 @@ function applyLayout(layout) {
   if (layout.window) {
     windowOrigin = { x: Math.round(Number(layout.window.x) || 0), y: Math.round(Number(layout.window.y) || 0) };
   }
+  if (layout.workArea) dialogWorkArea = layout.workArea;
   const wasPeeking = peeking;
   peeking = !!(layout.peek && layout.peek.side);
   peekSide = peeking ? layout.peek.side : null;
@@ -153,6 +155,9 @@ function applyLayout(layout) {
     el.dialog.style.top = `${layout.dialog.y}px`;
     el.dialog.style.width = `${layout.dialog.width}px`;
     el.dialog.style.height = `${layout.dialog.height}px`;
+    // 主进程夹回后的真实尺寸同步回本地，避免拉伸到边界后 dialogW/H 仍是旧值、下次拖动跳变。
+    dialogW = Math.round(Number(layout.dialog.width) || dialogW);
+    dialogH = Math.round(Number(layout.dialog.height) || dialogH);
     scheduleHistoryOverflow();
   }
 }
@@ -1114,36 +1119,56 @@ function bindDialogEvents() {
     }
   });
   window.addEventListener("blur", () => {
+    // 有草稿时不会关闭对话框，但失焦意味着拖动/拉伸已中断，仍要清态避免指针回窗后瞬移。
+    moving = null;
+    resizing = null;
     if (dialogOpen && !draft.trim()) closeDialog("blur");
   });
 
+  // 用 pointer capture 接管拖动/拉伸：指针跑出小窗口后仍能收到 move/up，
+  // 避免 mouseup 丢失导致 moving/resizing 卡住、下次移动对话框瞬移。
+  const clearDialogDrag = () => {
+    moving = null;
+    resizing = null;
+  };
+  const capturePointer = (target, event) => {
+    try { target.setPointerCapture(event.pointerId); } catch { /* 忽略 */ }
+  };
+
   // 拖标题栏移动对话框：把左上角钉在屏幕坐标上，主进程按它算对话框位置。
-  el.dialogHeader.addEventListener("mousedown", (event) => {
+  el.dialogHeader.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     if (event.target === el.dialogClose || el.dialogClose.contains(event.target)) return;
     event.preventDefault();
+    capturePointer(el.dialogHeader, event);
     const rect = dialogScreenRect();
     moving = { startX: event.screenX, startY: event.screenY, x: rect.x, y: rect.y };
   });
 
   // 对话框拉大小：先钉住左上角——拉右下角时只有右下角跟着指针走，
   // 不再每帧按立绘中心重新居中、也不再看「下方放不下」就换方位。
-  el.resizeHandle.addEventListener("mousedown", (event) => {
+  el.resizeHandle.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    capturePointer(el.resizeHandle, event);
     const rect = dialogScreenRect();
     pinDialog(rect.x, rect.y);
     resizing = { x: event.screenX, y: event.screenY, w: dialogW, h: dialogH };
   });
-  window.addEventListener("mousemove", (event) => {
+  window.addEventListener("pointermove", (event) => {
     if (moving) {
       pinDialog(moving.x + (event.screenX - moving.startX), moving.y + (event.screenY - moving.startY));
       return;
     }
     if (!resizing) return;
-    const maxW = Math.max(DIALOG_MIN_W, (window.screen.availWidth || 1280) - 20);
-    const maxH = Math.max(DIALOG_MIN_H, (window.screen.availHeight || 720) - 20);
+    // 拉伸上限取主进程下发的当前屏 workArea，与主进程 pet:measure / computeLayout 的夹取一致。
+    const maxW = dialogWorkArea
+      ? Math.max(DIALOG_MIN_W, dialogWorkArea.width)
+      : Math.max(DIALOG_MIN_W, (window.screen.availWidth || 1280) - 20);
+    const maxH = dialogWorkArea
+      ? Math.max(DIALOG_MIN_H, dialogWorkArea.height)
+      : Math.max(DIALOG_MIN_H, (window.screen.availHeight || 720) - 20);
     const nextW = Math.min(maxW, Math.max(DIALOG_MIN_W, resizing.w + (event.screenX - resizing.x)));
     const nextH = Math.min(maxH, Math.max(DIALOG_MIN_H, resizing.h + (event.screenY - resizing.y)));
     if (nextW !== dialogW || nextH !== dialogH) {
@@ -1153,11 +1178,10 @@ function bindDialogEvents() {
       measureAndSend();
     }
   });
-  window.addEventListener("mouseup", () => {
-    if (moving) moving = null;
-    if (!resizing) return;
-    resizing = null;
-  });
+  window.addEventListener("pointerup", clearDialogDrag);
+  window.addEventListener("pointercancel", clearDialogDrag);
+  el.dialogHeader.addEventListener("lostpointercapture", clearDialogDrag);
+  el.resizeHandle.addEventListener("lostpointercapture", clearDialogDrag);
 }
 
 async function init() {
