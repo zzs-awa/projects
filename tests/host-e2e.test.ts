@@ -459,7 +459,7 @@ test("v0.4 增量：dwellMs、pet.touch 本地句子池、pet.history.req 翻页
   assert.equal(state.limits.bubbleMaxChars.max, 800);
   assert.deepEqual(state.packs.map((p: any) => p.id), ["dsh1"]);
   assert.ok(state.actions.length > 0, "应读到动作包的动作列表");
-  assert.equal(state.about.version, "0.16.0");
+  assert.equal(state.about.version, "0.16.1");
   assert.equal(state.about.dataDir, join(f.pluginDir, "data"));
   assert.equal(JSON.stringify(state).includes(f.token), false, "状态接口不得泄露 token");
 

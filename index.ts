@@ -798,7 +798,7 @@ export async function apply(ctx: Context) {
   };
 
   const aboutInfo = async () => {
-    let version = "0.16.0";
+    let version = "0.16.1";
     try {
       const pkg = JSON.parse(await readFile(join(HERE, "package.json"), "utf8"));
       if (typeof pkg?.version === "string") version = pkg.version;
