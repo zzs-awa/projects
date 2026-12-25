@@ -26,11 +26,13 @@
         </div>
       </header>
 
-      <!-- 四个页签：外观 / 交互 / 对话 / 关于 -->
+      <!-- 六个页签：外观 / 交互 / 对话 / 自主生活 / 经历 / 关于 -->
       <nav id="tabs" aria-label="设置分类">
         <button type="button" data-tab="appearance" aria-pressed="true">外观</button>
         <button type="button" data-tab="interaction" aria-pressed="false">交互</button>
         <button type="button" data-tab="dialog" aria-pressed="false">对话</button>
+        <button type="button" data-tab="life" aria-pressed="false">自主生活</button>
+        <button type="button" data-tab="experience" aria-pressed="false">经历</button>
         <button type="button" data-tab="about" aria-pressed="false">关于</button>
       </nav>
 
@@ -54,14 +56,18 @@
           <div class="life-actions">
             <button type="button" class="primary" id="launchPetBtn">安装运行时并启动</button>
             <button type="button" id="restartPetBtn">重启皮套</button>
+            <button type="button" id="stopPetBtn">停止皮套</button>
           </div>
-          <small class="wide">桌面端程序与全部动作素材已随插件包安装；首次使用会自动从 Electron 官方 Release 下载运行时并校验 SHA-256（约 151MB），完成后自动拉起立绘。</small>
+          <label class="field-label" for="electronMirror">运行时下载镜像模板（可选）
+            <input id="electronMirror" type="url" maxlength="200" placeholder="留空用官方 Release；例：https://npmmirror.com/mirrors/electron/{version}/{zipName}">
+          </label>
+          <small class="wide">桌面端程序与全部动作素材已随插件包安装；首次使用会下载 Electron 运行时（约 151MB）并强制核对固定 SHA-256，失败可直接点「安装运行时并启动」重试，或填写国内镜像模板（须含 <code>{version}</code> 与 <code>{zipName}</code>，不放松校验）。</small>
         </fieldset>
       </section>
 
       <section data-panel="interaction" hidden>
         <fieldset class="life-options">
-          <legend>交互</legend>
+          <legend>基础交互</legend>
           <label class="check"><input id="touch" type="checkbox"> 摸头
             <small>左键双击立绘：随机换个动作，并让冬冬说一句短话（8 秒冷却内只换动作）。</small>
           </label>
@@ -72,6 +78,29 @@
             <small>3 分钟无交互，且没有气泡、对话框、菜单或拖动时，在当前屏幕里走两步。</small>
           </label>
         </fieldset>
+        <fieldset class="life-options">
+          <legend>玩法管理</legend>
+          <label class="check"><input id="hoverGreeting" type="checkbox"> 鼠标停留招手
+            <small>光标停在立绘可见像素上 1.2 秒且没有按键时挥手（默认 45 秒冷却）。</small>
+          </label>
+          <label class="check"><input id="headPat" type="checkbox"> 头顶揉动摸头
+            <small>在头顶区左右来回揉动时害羞笑（默认 8 秒冷却，与双击摸头共用台词池）。</small>
+          </label>
+          <label class="check"><input id="windowPeek" type="checkbox" disabled> 窗口边缘偶遇
+            <small id="windowPeekHint">等待 WhaleLife 沙箱授权「窗口边缘偶遇（只读前台窗口矩形）」后才可启用；未授权时不采样任何窗口信息。</small>
+          </label>
+          <label class="check"><input id="reactionSpeech" type="checkbox"> 互动时说短句
+            <small>短句由宿主本地句子池出，不调模型、不写会话历史。</small>
+          </label>
+          <label class="field-label" for="cooldownScale">冷却倍率（0.5–2.0）
+            <input id="cooldownScale" type="number" min="0.5" max="2" step="0.05" inputmode="decimal">
+          </label>
+        </fieldset>
+        <fieldset class="life-options pairing">
+          <legend>搭配动作和台词</legend>
+          <div id="scenePairing" class="pairing-list"></div>
+          <small class="wide">台词不超过 40 字，留空用内置短句；「预览」只给皮套播一次动作与气泡，不写会话、不调模型。</small>
+        </fieldset>
         <fieldset class="life-options featured">
           <legend>精选动作</legend>
           <label class="search">搜索
@@ -79,6 +108,11 @@
           </label>
           <div id="featuredList" class="action-list" role="group" aria-label="精选动作列表"></div>
           <small id="featuredCount"></small>
+        </fieldset>
+        <fieldset class="life-options">
+          <legend>沙箱扩展能力（只读）</legend>
+          <div id="capabilityList" class="capability-list"></div>
+          <small class="wide">WhaleLife 沙箱开关是唯一授权源；此处只展示状态，不提供绕过开关的入口。当前版本所有能力体均未实现，授权后仍显示「已授权·待实现」。</small>
         </fieldset>
       </section>
 
@@ -99,6 +133,38 @@
         </fieldset>
       </section>
 
+      <section data-panel="life" hidden>
+        <fieldset class="life-options">
+          <legend>自主生活</legend>
+          <label class="check"><input id="lifeEnabled" type="checkbox"> 开启自主生活
+            <small>安静时她会自己观察、伸展、玩一会儿、打盹；用户操作、气泡、拖动、全屏或锁屏会立即打断并转入安静陪伴。</small>
+          </label>
+          <label class="check"><input id="quietMode" type="checkbox"> 安静陪伴
+            <small>暂停轻互动与自主活动，只保留打字回话与原有随机动作，回到静默陪伴。</small>
+          </label>
+          <label class="check"><input id="aiPlan" type="checkbox" disabled> 慢规划（需宿主支持）
+            <small id="aiPlanHint">当前宿主未提供受控模型规划入口，此项保持关闭；本地行为模型不依赖模型调用。</small>
+          </label>
+        </fieldset>
+        <fieldset class="life-options">
+          <legend>当前状态</legend>
+          <div id="lifeStatus" class="life-status">读取中…</div>
+          <div id="lifeMeters" class="life-meters"></div>
+          <small class="wide">离线或挂起只估算休息恢复，不补播活动；重启不续播旧活动。</small>
+        </fieldset>
+      </section>
+
+      <section data-panel="experience" hidden>
+        <fieldset class="life-options">
+          <legend>最近经历</legend>
+          <p class="wide hint">这里只列真实发生过的事实：区分「打算」「实际开始」「完成」「被打断」。在对话里问「刚才你在干什么」时会按需查询这些事实；事实不足会明确回答「无法确认」，普通聊天不会自动检索。</p>
+          <details id="experienceDetails" open>
+            <summary>展开 / 收起事实列表</summary>
+            <ul id="experienceList" class="experience-list"></ul>
+          </details>
+        </fieldset>
+      </section>
+
       <section data-panel="about" hidden>
         <fieldset class="life-options about">
           <legend>关于</legend>
@@ -107,7 +173,15 @@
           <p>端口：<span id="aboutPort">-</span></p>
           <p>连接状态：<span id="aboutConn">-</span></p>
           <p>数据目录：<code id="aboutData">-</code></p>
+          <button type="button" id="exportDiagnosticBtn">导出脱敏诊断信息</button>
+          <small id="diagnosticStatus"></small>
           <small>关于页不显示 token。设置只影响桌面表现和气泡配置，不放插件权限；端口首选值、token 路径和固定权限仍在插件配置里定死。</small>
+        </fieldset>
+        <fieldset class="life-options about">
+          <legend>隐私总览</legend>
+          <small class="wide">默认不记录鼠标轨迹、不读窗口标题或正文、不持续截屏、不碰桌面文件；轻互动台词由宿主本地出，不调模型、不写会话历史。</small>
+          <small class="wide">仅当 WhaleLife 沙箱开关显式授权后，对应的只读元信息 / 桌面 UI / 桌面写 / 破坏性写能力才可能启用；授权撤销会立即停止采样与在途能力，并在经历日志标记中断。</small>
+          <small class="wide">代码 AGPL-3.0-only 及附加条款；立绘与衍生动作 CC BY-NC-SA 4.0（禁止商用、须署名、相同方式共享），详见 NOTICE.txt 与 THIRD-PARTY-NOTICES.md。</small>
         </fieldset>
       </section>
     </form>

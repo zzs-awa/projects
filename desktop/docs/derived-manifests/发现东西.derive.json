@@ -1,0 +1,24 @@
+{
+  "id": "发现东西",
+  "name": "发现东西",
+  "category": "轻互动衍生",
+  "sources": {
+    "webp": "spritesheet/发现东西.webp"
+  },
+  "spritesheet": {
+    "frameWidth": 640,
+    "frameHeight": 360,
+    "columns": 8,
+    "rows": 3,
+    "frameCount": 24,
+    "fps": 12
+  },
+  "derivedFrom": {
+    "id": "惊讶下巴掉",
+    "startFrame": 116,
+    "frameCount": 24
+  },
+  "bytes": 304394,
+  "quality": 0.85,
+  "durationSec": 2
+}

@@ -1,0 +1,24 @@
+{
+  "id": "歪头探看",
+  "name": "歪头探看",
+  "category": "轻互动衍生",
+  "sources": {
+    "webp": "spritesheet/歪头探看.webp"
+  },
+  "spritesheet": {
+    "frameWidth": 640,
+    "frameHeight": 360,
+    "columns": 8,
+    "rows": 3,
+    "frameCount": 24,
+    "fps": 12
+  },
+  "derivedFrom": {
+    "id": "被阳光晃眼",
+    "startFrame": 16,
+    "frameCount": 24
+  },
+  "bytes": 311430,
+  "quality": 0.85,
+  "durationSec": 2
+}

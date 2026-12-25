@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "packId": "dsh1",
+  "note": "动作角色位映射：不改写上游 actions.json；用户可在设置页逐项覆盖。缺失角色位时只冒泡、不复用待机动作。",
+  "roles": {
+    "idle": "站着晃神打瞌睡",
+    "walkLeft": "走路",
+    "walkRight": "走路",
+    "peek": "侧身探头",
+    "hoverGreeting": "挥手打招呼",
+    "headPat": "摸头害羞笑",
+    "windowPeek": "歪头探看",
+    "observe": "观星指认",
+    "stretch": "舒展筋骨",
+    "play": "得意炫耀转圈",
+    "rest": "沙发打瞌睡",
+    "nap": "打盹呼吸",
+    "discover": "发现东西",
+    "celebrate": "狂喜原地跳",
+    "stroll": "走路"
+  }
+}

@@ -353,14 +353,14 @@ test("v0.4 增量：dwellMs、pet.touch 本地句子池、pet.history.req 翻页
   assert.equal(bubble.payload.dwellMs, 4000);
   network.send({ type: "said", seq: bubble.seq, ok: true, code: "ok" });
 
-  // 3. 摸头：不调模型、不写历史，只回一句本地句子池里的 interim，带 dwellMs。
+  // 3. 摸头：不调模型、不写历史，只回一句本地句子池里的 reaction 气泡，固定 2.1 秒。
   const requestsBeforeTouch = requests.length;
   const rowsBeforeTouch = (await app.memory.readSession(current, 100)).length;
   network.send({ type: "pet.touch", seq: null });
-  const touched = await network.take((m) => m.type === "say" && m.payload.kind === "interim" && m.payload.replyTo === null);
+  const touched = await network.take((m) => m.type === "say" && m.payload.kind === "reaction" && m.payload.replyTo === null);
   assert.ok(touched.payload.text.length > 0);
   assert.equal(touched.payload.text.includes(bubbleText), false);
-  assert.ok(Number.isInteger(touched.payload.dwellMs) && touched.payload.dwellMs >= 2500 && touched.payload.dwellMs <= 12000);
+  assert.equal(touched.payload.dwellMs, 2100);
   network.send({ type: "said", seq: touched.seq, ok: true, code: "ok" });
   await sleep(120);
   assert.equal(requests.length, requestsBeforeTouch, "摸头不应调用模型");
@@ -459,7 +459,7 @@ test("v0.4 增量：dwellMs、pet.touch 本地句子池、pet.history.req 翻页
   assert.equal(state.limits.bubbleMaxChars.max, 800);
   assert.deepEqual(state.packs.map((p: any) => p.id), ["dsh1"]);
   assert.ok(state.actions.length > 0, "应读到动作包的动作列表");
-  assert.equal(state.about.version, "0.12.0");
+  assert.equal(state.about.version, "0.16.0");
   assert.equal(state.about.dataDir, join(f.pluginDir, "data"));
   assert.equal(JSON.stringify(state).includes(f.token), false, "状态接口不得泄露 token");
 
@@ -516,5 +516,87 @@ test("v0.4 增量：dwellMs、pet.touch 本地句子池、pet.history.req 翻页
   assert.ok(bodyMs <= 60000, `正片停留 ${bodyMs}ms 超出 60 秒预算`);
   network.close();
   await sleep(120);
+});
+
+// 方案 v0.13.0 P0：协议增量、轻互动场景句子池、事实日志与沙箱能力门控（零副作用）。
+test("v0.13 增量：host.capabilities、pet.reaction 不写历史、pet.event 事实日志与能力门控", async (t) => {
+  const f = await fixture(t);
+  const { app, network, current, requests } = f;
+  const baseUrl = `http://127.0.0.1:${app.web.server.address().port}`;
+  const login = await fetch(new URL("/api/login", baseUrl), { method: "POST" });
+  const cookie = (login.headers.getSetCookie?.()[0] || "").split(";")[0];
+  assert.ok(cookie, "控制台登录应返回 cookie");
+
+  const caps = await network.take((m) => m.type === "host.capabilities");
+  assert.deepEqual(caps.granted, []);
+  assert.equal(caps.version, 1);
+
+  const requestsBefore = requests.length;
+  const rowsBefore = (await app.memory.readSession(current, 100)).length;
+  network.send({ type: "pet.reaction", scene: "hover_greeting" });
+  const reaction = await network.take((m) => m.type === "say" && m.payload.kind === "reaction");
+  assert.equal(reaction.payload.dwellMs, 2100);
+  assert.ok(reaction.payload.text.length > 0 && reaction.payload.text.length <= 40);
+  network.send({ type: "said", seq: reaction.seq, ok: true, code: "ok" });
+  // 45 秒冷却内重复触发不应再冒泡。
+  network.send({ type: "pet.reaction", scene: "hover_greeting" });
+  await network.noMessage((m) => m.type === "say" && m.payload.kind === "reaction", 250);
+  // 未知 scene 直接丢弃。
+  network.send({ type: "pet.reaction", scene: "unknown_scene" });
+  await network.noMessage((m) => m.type === "say", 150);
+
+  // 窗口偶遇未授予 window.geometry 时不应冒泡。
+  network.send({ type: "pet.reaction", scene: "window_peek" });
+  await network.noMessage((m) => m.type === "say" && m.payload.kind === "reaction", 200);
+
+  network.send({ type: "pet.event", eventType: "user.touched", id: "evt-touch-1", details: { reason: "测试" } });
+  network.send({ type: "pet.capability.request", id: "file.archive" });
+  await sleep(180);
+  assert.equal(requests.length, requestsBefore, "轻互动不应调用模型");
+  assert.equal((await app.memory.readSession(current, 100)).length, rowsBefore, "轻互动不应写入会话历史");
+
+  const stateRes = await fetch(new URL("/plugins/dafeiyu/api/state", baseUrl), { headers: { cookie } });
+  const state = await stateRes.json();
+  assert.equal(state.capabilities.length, 8);
+  assert.ok(state.capabilities.every((item: any) => item.status === "not_authorized"));
+  assert.equal(state.experience.recent.some((item: any) => item.id === "evt-touch-1"), true);
+  assert.equal(state.experience.recent.some((item: any) => item.type === "capability.called" && item.details.code === "not_authorized"), true);
+
+  // 预览接口只下发动作与气泡，不写历史、不调模型。
+  const previewRes = await fetch(new URL("/plugins/dafeiyu/api/preview", baseUrl), {
+    method: "POST", headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ scene: "head_pat", actionId: "害羞捂脸偷看", line: "预览台词" }),
+  });
+  assert.equal(previewRes.status, 200);
+  const preview = await network.take((m) => m.type === "host.preview");
+  assert.equal(preview.actionId, "害羞捂脸偷看");
+  assert.equal(preview.line, "预览台词");
+  assert.equal(requests.length, requestsBefore);
+  assert.equal((await app.memory.readSession(current, 100)).length, rowsBefore);
+
+  // 诊断导出：只含脱敏信息，不含 token 与聊天正文。
+  const diagRes = await fetch(new URL("/plugins/dafeiyu/api/diagnostic", baseUrl), { headers: { cookie } });
+  assert.equal(diagRes.status, 200);
+  const diag = await diagRes.json();
+  assert.equal(diag.capabilities.length, 8);
+  assert.ok(diag.experience.recent.length <= 20);
+  assert.equal(diag.lifeState, null);
+  assert.equal(JSON.stringify(diag).includes(cookie), false);
+  assert.match(diag.privacy, /token/);
+
+  // 镜像模板可保存并规范化（非法模板被拒绝回空）。
+  const mirrorRes = await fetch(new URL("/plugins/dafeiyu/api/settings", baseUrl), {
+    method: "POST", headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ settings: { ...state.settings, electronMirror: "https://npmmirror.com/mirrors/electron/{version}/{zipName}" } }),
+  });
+  assert.equal(mirrorRes.status, 200);
+  assert.equal((await mirrorRes.json()).settings.electronMirror, "https://npmmirror.com/mirrors/electron/{version}/{zipName}");
+
+  // 协议占位的类型不产生任何宿主消息或能力副作用。
+  network.send({ type: "pet.drop", files: [{ name: "a.txt", size: 1 }] });
+  network.send({ type: "pet.desktop.event", kind: "created", name: "a.txt" });
+  await network.noMessage((m) => m.type !== "pong", 200);
+  network.close();
+  await sleep(100);
 });
 

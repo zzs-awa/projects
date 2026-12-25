@@ -20,6 +20,11 @@ const { PetStateMachine } = require("./lib/state.js");
 const maskLib = require("./lib/mask.js");
 const walkLib = require("./lib/walk.js");
 const positionLib = require("./lib/position.js");
+const { PRIORITY, createTaskGuard } = require("./lib/task-guard.js");
+const capabilitiesLib = require("./lib/capabilities.js");
+const reactionsLib = require("./lib/reactions.js");
+const encounterLib = require("./lib/window-encounter.js");
+const lifeLib = require("./lib/life.js");
 
 const PROTOCOL = 1;
 const PORT_START = 17893;
@@ -32,6 +37,7 @@ const DATA_DIR = process.env.DAFEIYU_DATA_DIR
 const TOKEN_FILE = path.join(DATA_DIR, "token");
 const PORT_FILE = path.join(DATA_DIR, "port");
 const SETTINGS_FILE = path.join(DATA_DIR, "settings.json");
+const LIFE_STATE_FILE = path.join(DATA_DIR, "life-state.json");
 const WINDOW_FILE = path.join(BASE, "window.json");
 const LOG_DIR = path.join(BASE, "logs");
 const LOG_FILE = path.join(LOG_DIR, "desktop.log");
@@ -81,7 +87,7 @@ let initialPayload = null;
 const pendingUsers = new Map();
 
 let settings = settingsLib.normalizeSettings(null);
-let packInfo = { id: "dsh1", name: "", idleAnimationId: null, walkLeft: null, walkRight: null, peekAnimationId: null, speed: 40, actions: [] };
+let packInfo = { id: "dsh1", name: "", idleAnimationId: null, walkLeft: null, walkRight: null, peekAnimationId: null, speed: 40, actions: [], roles: {} };
 let doubleClickWindowMs = 250;
 let actionCache = new Map();
 
@@ -126,6 +132,29 @@ let settingsWatcher = null;
 let settingsReloadTimer = null;
 let shuttingDown = false;
 
+// 轻互动、能力门控、占用与自主生活（方案 v0.13.0–v0.15.0）
+let grantedCapabilities = [];
+let capabilityVersion = 0;
+const capabilityGate = capabilitiesLib.createGate([]);
+const taskGuard = createTaskGuard({
+  onRevoke: (id, reason) => {
+    if (id === "walk" && flags.walking) stopWalk(false);
+    if (id.startsWith("ambient:") && lifeModel) lifeModel.interrupt(Date.now(), `能力/占用撤销：${reason}`);
+    sendToRenderer("pet:guard-revoke", { id, reason });
+  },
+  onIdle: () => { sendToRenderer("pet:guard-idle", {}); },
+  onChange: (snap) => { sendToRenderer("pet:guard", snap); },
+});
+const reactionDetector = reactionsLib.createReactions();
+const windowEncounter = encounterLib.createEncounter();
+let pointerState = { pressed: false, modifiers: false };
+let windowProbeTimer = null;
+let lifeModel = null;
+let lifeTimer = null;
+let lifeToken = null;
+let lastLifeTick = 0;
+let lastBubbleKind = null;
+
 // ---------- 配置与动作包 ----------
 
 function loadSettingsFromDisk() {
@@ -150,7 +179,7 @@ function readPack(preferredId) {
   const dir = path.join(PACKS_DIR, packId);
   const info = {
     id: packId, name: packId, idleAnimationId: null, walkLeft: null, walkRight: null,
-    peekAnimationId: null, speed: 40, actions: [],
+    peekAnimationId: null, speed: 40, actions: [], roles: {},
   };
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
@@ -187,6 +216,14 @@ function readPack(preferredId) {
   }
   const peekAction = info.actions.find((action) => action.id === "侧身探头" || action.name === "侧身探头");
   if (peekAction) info.peekAnimationId = peekAction.id;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, "roles.json"), "utf8"));
+    if (parsed?.roles && typeof parsed.roles === "object" && !Array.isArray(parsed.roles)) {
+      for (const [role, id] of Object.entries(parsed.roles)) {
+        if (typeof id === "string" && id) info.roles[role] = id;
+      }
+    }
+  } catch { /* 没有 roles.json 时仅用内置角色位 */ }
   return info;
 }
 
@@ -225,6 +262,176 @@ function readActionAsset(actionId) {
   if (actionCache.size >= 4) actionCache.delete(actionCache.keys().next().value);
   actionCache.set(key, payload);
   return payload;
+}
+
+// ---------- 轻互动、能力门控与自主生活辅助 ----------
+
+function resolveRoleAction(role) {
+  if (!role) return null;
+  const override = settings.actionMap && settings.actionMap[role];
+  const candidate = override || (packInfo.roles && packInfo.roles[role]);
+  if (!candidate) return null;
+  return packInfo.actions.some((action) => action.id === candidate) ? candidate : null;
+}
+
+function sendEvent(eventType, details) {
+  if (!connected || !currentWs || currentWs.readyState !== WebSocket.OPEN) return;
+  sendJson({
+    type: "pet.event",
+    eventType,
+    id: `e-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`,
+    at: Date.now(),
+    details: details || {},
+  });
+}
+
+function setGrantedCapabilities(next, version) {
+  const clean = capabilitiesLib.normalizeGranted(next);
+  const v = Number.isFinite(version) ? version : capabilityVersion + 1;
+  const same = clean.length === grantedCapabilities.length && clean.every((id, i) => id === grantedCapabilities[i]);
+  if (same && capabilityVersion === v) return;
+  const revoked = grantedCapabilities.length > 0 && clean.length < grantedCapabilities.length;
+  grantedCapabilities = clean;
+  capabilityVersion = v;
+  capabilityGate.setGranted(clean);
+  log("沙箱能力授权已更新", { granted: clean, version: v });
+  if (clean.includes("window.geometry")) startWindowProbe();
+  else stopWindowProbe();
+  if (revoked) {
+    taskGuard.releaseAll("sandbox_revoked");
+    reactionDetector.reset();
+    windowEncounter.reset();
+    sendEvent("activity.interrupted", { reason: "沙箱授权撤销", decision: "停止在途能力" });
+  }
+  sendToRenderer("pet:capabilities", { granted: clean, version: v });
+}
+
+function stopWindowProbe() {
+  if (windowProbeTimer) { clearInterval(windowProbeTimer); windowProbeTimer = null; }
+  windowEncounter.reset();
+}
+
+function probeForegroundRect() {
+  return new Promise((resolveRect) => {
+    if (process.platform !== "win32") { resolveRect(null); return; }
+    // 只读前台窗口矩形与最小化状态；不读标题、正文、文件路径。
+    const ps = [
+      "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class W{[DllImport(\"user32.dll\")]public static extern IntPtr GetForegroundWindow();[DllImport(\"user32.dll\")]public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport(\"user32.dll\")]public static extern bool IsIconic(IntPtr h);[StructLayout(LayoutKind.Sequential)]public struct RECT{public int Left,Top,Right,Bottom;}}';",
+      "$h=[W]::GetForegroundWindow();",
+      "if([W]::IsIconic($h)){'null'}else{$r=New-Object W+RECT;[void][W]::GetWindowRect($h,[ref]$r);\"$($r.Left),$($r.Top),$($r.Right-$r.Left),$($r.Bottom-$r.Top)\"}",
+    ].join(" ");
+    try {
+      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { windowsHide: true, timeout: 2000 }, (error, stdout) => {
+        if (error) { resolveRect(null); return; }
+        const parts = String(stdout || "").trim().split(",");
+        if (parts.length !== 4) { resolveRect(null); return; }
+        const vals = parts.map(Number);
+        if (!vals.every(Number.isFinite)) { resolveRect(null); return; }
+        resolveRect({ x: vals[0], y: vals[1], width: vals[2], height: vals[3], pid: 1, serial: 1 });
+      });
+    } catch { resolveRect(null); }
+  });
+}
+
+function startWindowProbe() {
+  if (windowProbeTimer || !capabilityGate.isGranted("window.geometry")) return;
+  let inFlight = false;
+  windowProbeTimer = setInterval(async () => {
+    if (inFlight || shuttingDown || !settings.interactions.windowPeek || settings.life.quietMode) return;
+    inFlight = true;
+    try {
+      const wnd = await probeForegroundRect();
+      if (!wnd || !currentLayout) { windowEncounter.reset(); return; }
+      const size = geometry.spriteSize(settings.scale);
+      const body = { x: currentLayout.anchor.x, y: currentLayout.anchor.y, width: size.width, height: size.height };
+      const blocked = taskGuard.busy || flags.dragging || flags.walking || menuOpen || dialogOpen || !!peek;
+      if (windowEncounter.sample({ now: Date.now(), window: wnd, body, blocked })) {
+        triggerReaction("window_peek");
+      }
+    } catch { /* 只读采样失败静默降级 */ }
+    finally { inFlight = false; }
+  }, 500);
+  windowProbeTimer.unref?.();
+}
+
+function triggerReaction(scene) {
+  if (settings.life.quietMode) return false;
+  if (scene === "window_peek" && !capabilityGate.isGranted("window.geometry")) return false;
+  const token = `reaction:${scene}`;
+  if (!taskGuard.acquire(token, PRIORITY.reaction)) return false;
+  const actionId = resolveRoleAction(scene === "hover_greeting" ? "hoverGreeting"
+    : scene === "head_pat" ? "headPat" : "windowPeek");
+  sendToRenderer("pet:reaction", { scene, actionId });
+  sendJson({ type: "pet.reaction", scene });
+  // 兜底释放：正常由 renderer 动作结束回执提前释放。
+  setTimeout(() => taskGuard.release(token), 4000).unref?.();
+  return true;
+}
+
+function loadLifeState() {
+  try { return JSON.parse(fs.readFileSync(LIFE_STATE_FILE, "utf8")); }
+  catch { return {}; }
+}
+
+function saveLifeState() {
+  if (!lifeModel) return;
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(LIFE_STATE_FILE, JSON.stringify(lifeModel.snapshot(), null, 2) + "\n", "utf8"); }
+  catch { /* 状态不可写不影响桌宠 */ }
+}
+
+let lastLifeActivity = "quiet";
+
+function interruptLife(reason) {
+  if (!lifeModel) return;
+  if (lastLifeActivity !== "quiet") {
+    sendEvent("activity.interrupted", { activity: lastLifeActivity, reason, decision: "重新安排" });
+    lastLifeActivity = "quiet";
+  }
+  lifeModel.interrupt(Date.now(), reason);
+  if (lifeToken) { taskGuard.release(lifeToken); lifeToken = null; }
+  saveLifeState();
+  sendJson({ type: "pet.life.state", state: lifeModel.snapshot() });
+}
+
+function tickLife() {
+  if (!lifeModel || !settings.life.enabled || settings.life.quietMode) return;
+  const now = Date.now();
+  const size = geometry.spriteSize(settings.scale);
+  const cursor = lastCursor || getCursor();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const wa = display.workArea;
+  const canStroll = !!(packInfo.walkLeft || packInfo.walkRight) && settings.idleWalk &&
+    wa.width >= size.width + 80 && wa.height >= size.height + 40;
+  const result = lifeModel.tick({
+    now,
+    hour: new Date(now).getHours(),
+    idle: idleSince ? Math.round((now - idleSince) / 1000) : 0,
+    canStroll,
+    available: lifeLib.ACTIVITIES.filter((id) => id !== "stroll" || canStroll),
+    enabled: settings.life.enabled,
+    quietMode: settings.life.quietMode,
+    busy: taskGuard.busy,
+    interacting: flags.dragging || dialogOpen || menuOpen,
+    external: flags.walking || !!peek,
+    fullscreen: false,
+    suspended: shuttingDown,
+  });
+  if (result.started) {
+    if (lastLifeActivity !== "quiet" && lastLifeActivity !== result.startedActivity) {
+      sendEvent("activity.completed", { activity: lastLifeActivity });
+    }
+    lastLifeActivity = result.startedActivity;
+    sendEvent("activity.started", { runId: `r-${now}`, activity: result.startedActivity, source: "local" });
+    const actionId = resolveRoleAction(result.startedActivity);
+    if (actionId) {
+      lifeToken = `ambient:${result.startedActivity}:${now}`;
+      if (taskGuard.acquire(lifeToken, PRIORITY.ambient)) {
+        sendToRenderer("pet:life-activity", { activity: result.startedActivity, actionId, reason: result.reason });
+      }
+    }
+    saveLifeState();
+  }
+  sendJson({ type: "pet.life.state", state: lifeModel.snapshot() });
 }
 
 // ---------- 连接与协议 ----------
@@ -279,7 +486,12 @@ function sendJson(message) {
 }
 
 function notifyState() {
-  sendToRenderer("pet:state", { connected, hostBootId: lastHostBootId });
+  sendToRenderer("pet:state", {
+    connected,
+    hostBootId: lastHostBootId,
+    granted: grantedCapabilities,
+    lifeState: lifeModel ? lifeModel.snapshot() : null,
+  });
 }
 
 function resetRenderer(reason) {
@@ -339,7 +551,29 @@ function handleHostMessage(message) {
   if (!message || typeof message !== "object") return;
   if (message.type === "ping") { sendJson({ type: "pong" }); return; }
   if (message.type === "pong") { missedPongs = 0; return; }
-  if (message.type === "say") { sendToRenderer("pet:say", message); return; }
+  if (message.type === "host.capabilities") {
+    setGrantedCapabilities(message.granted, message.version);
+    return;
+  }
+  if (message.type === "host.preview") {
+    sendToRenderer("pet:preview", message);
+    return;
+  }
+  if (message.type === "say") {
+    const kind = message.payload?.kind;
+    if (kind === "final") {
+      taskGuard.acquire(`final:${message.payload?.batchId || message.seq}`, PRIORITY.final);
+      interruptLife("先把最终回答说完");
+    } else if (kind === "reaction") {
+      taskGuard.acquire(`bubble:${message.seq}`, PRIORITY.reaction);
+      interruptLife("刚回应了轻互动");
+    } else {
+      interruptLife("先说一句话");
+    }
+    lastBubbleKind = kind || "interim";
+    sendToRenderer("pet:say", message);
+    return;
+  }
   if (message.type === "user.ack") { handleAck(message); return; }
   if (message.type === "host.history.res") { sendToRenderer("pet:history-res", message); return; }
   // ready 已在握手阶段消费；其它 type 丢弃，不回错。
@@ -369,6 +603,7 @@ function startHeartbeat() {
 function connectOnce(port, token) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    const queued = []; // ready 之后、adopt 之前到达的消息暂存回放，避免握手竞态丢包。
     let closedResolve;
     const closed = new Promise((resolveClose) => { closedResolve = resolveClose; });
     let timer;
@@ -396,7 +631,9 @@ function connectOnce(port, token) {
           && typeof message.hostBootId === "string" && message.hostBootId) {
           settled = true;
           if (timer) clearTimeout(timer);
-          resolve({ ws, port, hostBootId: message.hostBootId, closed });
+          resolve({ ws, port, hostBootId: message.hostBootId, closed, queued });
+        } else if (queued.length < 20) {
+          queued.push(message);
         }
         return;
       }
@@ -424,6 +661,8 @@ function adopt(adopted) {
   if (lastHostBootId !== null && lastHostBootId !== adopted.hostBootId) {
     // §3：hostBootId 变了就清掉气泡、seq、replyTo 绑定和 ack 重试。
     clearPendingUsers();
+    setGrantedCapabilities([], 0);
+    taskGuard.releaseAll("host_boot_id");
     resetRenderer("host_boot_id");
   }
   lastHostBootId = adopted.hostBootId;
@@ -466,6 +705,7 @@ async function connectLoop() {
       }
       backoff = 1000;
       adopt(adopted);
+      for (const queuedMessage of adopted.queued) handleHostMessage(queuedMessage);
       await adopted.closed;
       if (currentWs === adopted.ws) currentWs = null;
       connected = false;
@@ -643,7 +883,14 @@ function applySettings(next) {
     try { menuWin.setAlwaysOnTop(next.alwaysOnTop); } catch { /* 忽略 */ }
   }
   if (!next.contextMenu && menuOpen) closeMenu();
-  if (!next.idleWalk && flags.walking) stopWalk(false);
+  if (!next.idleWalk && flags.walking && walkState?.token === "walk") stopWalk(false);
+  reactionDetector.setCooldownScale(next.interactions.cooldownScale);
+  if (!next.interactions.windowPeek) windowEncounter.reset();
+  if (next.life.quietMode || !next.life.enabled) {
+    interruptLife(next.life.quietMode ? "开启安静陪伴" : "关闭自主生活");
+    reactionDetector.reset();
+  }
+  if (next.life.enabled && !lifeModel) lifeModel = lifeLib.createLife(loadLifeState());
   if (packChanged || scaleChanged) {
     // 换包/缩放：关闭菜单与对话框、丢弃草稿、清 mask 缓存、重算窗口/贴边/溜达范围。
     closeMenu();
@@ -700,6 +947,7 @@ function closeMenu() {
 function finishMenuClose() {
   if (!menuOpen) return;
   menuOpen = false;
+  taskGuard.release("user:menu");
   sendToRenderer("pet:menu-closed", { swallow: true });
   updateHitAndState();
 }
@@ -727,6 +975,8 @@ function openMenu() {
   const x = clamp(cursor.x, wa.x + 4, Math.max(wa.x + 4, wa.x + wa.width - width - 4));
   const y = clamp(cursor.y, wa.y + 4, Math.max(wa.y + 4, wa.y + wa.height - height - 4));
   menuOpen = true;
+  if (!taskGuard.acquire("user:menu", PRIORITY.user)) { menuOpen = false; return; }
+  interruptLife("打开了动作菜单");
   machine.setFlag("menu", true);
   const created = new BrowserWindow({
     width, height, x, y,
@@ -840,11 +1090,13 @@ function restoreFromPeek() {
   log("从探头恢复", { anchor });
 }
 
-function startWalk(now) {
+function startWalk(now, priority = PRIORITY.idleWalk, token = "walk") {
   if (peek) return;
-  if (!settings.idleWalk || flags.walking || flags.dragging || menuOpen || dialogOpen) return;
+  if (priority === PRIORITY.idleWalk && !settings.idleWalk) return;
+  if (flags.walking || flags.dragging || menuOpen || dialogOpen) return;
   if (layoutSizes.bubble || layoutSizes.summary || layoutSizes.dialog) return;
   if (!packInfo.idleAnimationId || !packInfo.walkLeft || !packInfo.walkRight) return;
+  if (!taskGuard.acquire(token, priority)) return;
   const cursor = getCursor();
   const display = screen.getDisplayNearestPoint(cursor);
   const wa = display.workArea;
@@ -862,7 +1114,7 @@ function startWalk(now) {
     speed: packInfo.speed,
   });
   if (!plan) return;
-  walkState = { plan, startX: anchor.x, startedAt: now, workArea: wa };
+  walkState = { plan, startX: anchor.x, startedAt: now, workArea: wa, token };
   flags.walking = true;
   idleSince = null;
   sendToRenderer("pet:walk-start", { direction: plan.direction });
@@ -890,6 +1142,7 @@ function handleWalkTick(now) {
 function stopWalk(byCursor) {
   if (!flags.walking) return;
   flags.walking = false;
+  if (walkState?.token) taskGuard.release(walkState.token);
   walkState = null;
   sendToRenderer("pet:walk-stop", {});
   if (byCursor) idleSince = null;
@@ -945,6 +1198,32 @@ function cursorTick() {
       updateHitAndState(cursor);
       const want = machine.mode === "hidden" ? 120 : 60;
       if (pollInterval !== want) pollInterval = want;
+
+      // 轻互动判定：复用当前光标轮询与 alpha 命中缓存，不安装全局钩子。
+      const spriteRect = currentLayout
+        ? { x: currentLayout.anchor.x, y: currentLayout.anchor.y, width: currentLayout.sprite.width, height: currentLayout.sprite.height }
+        : null;
+      const spriteHit = !!(spriteRect && currentMask && maskLib.hitSpriteMask(currentMask, spriteRect, cursor.x, cursor.y));
+      if (pointerState.pressed || pointerState.modifiers || !settings.interactions.hoverGreeting || !settings.interactions.headPat) {
+        reactionDetector.reset();
+      } else if (!taskGuard.busy && !flags.dragging && !flags.walking && !dialogOpen && !menuOpen && !peek && !pointerState.modifiers) {
+        const scene = reactionDetector.feed({
+          now,
+          x: cursor.x,
+          y: cursor.y,
+          rect: spriteRect,
+          hit: spriteHit,
+          pressed: pointerState.pressed,
+          modifiers: pointerState.modifiers,
+          enabled: { hoverGreeting: settings.interactions.hoverGreeting, headPat: settings.interactions.headPat },
+        });
+        if (scene) triggerReaction(scene);
+      }
+
+      if (now - lastLifeTick >= 5000) {
+        lastLifeTick = now;
+        tickLife();
+      }
       if (!flags.walking && idleSince !== null && now - idleSince >= IDLE_WALK_MS) startWalk(now);
     }
   } catch (error) {
@@ -1005,6 +1284,11 @@ function createWindow() {
   });
   win.webContents.once("did-finish-load", () => {
     relayout();
+    lifeModel = lifeLib.createLife(loadLifeState());
+    if (!lifeTimer) {
+      lifeTimer = setInterval(saveLifeState, 30000);
+      lifeTimer.unref?.();
+    }
     startCursorPoll();
     startConnectLoop();
   });
@@ -1031,7 +1315,12 @@ function readDoubleClickMs() {
 
 // ---------- IPC ----------
 
-ipcMain.handle("pet:initial", () => initialPayload || { settings, pack: packInfo, connected, hostBootId: lastHostBootId, doubleClickWindowMs });
+ipcMain.handle("pet:initial", () => ({
+  ...(initialPayload || { settings, pack: packInfo, connected, hostBootId: lastHostBootId, doubleClickWindowMs }),
+  granted: grantedCapabilities,
+  guard: taskGuard.snapshot(),
+  lifeState: lifeModel ? lifeModel.snapshot() : null,
+}));
 
 ipcMain.handle("pet:load-action", (_event, actionId) => {
   try {
@@ -1092,6 +1381,12 @@ ipcMain.on("pet:dialog-state", (_event, payload) => {
   const nextOpen = !!(payload && payload.open === true);
   // 关闭时、以及每次重新打开时，都丢掉手动位置，回到自动贴立绘。
   if (!nextOpen || !dialogOpen) dialogPin = null;
+  if (nextOpen && !dialogOpen) {
+    if (!taskGuard.acquire("user:dialog", PRIORITY.user)) return;
+    interruptLife("打开了对话框");
+  } else if (!nextOpen && dialogOpen) {
+    taskGuard.release("user:dialog");
+  }
   dialogOpen = nextOpen;
   relayout();
 });
@@ -1118,6 +1413,8 @@ ipcMain.on("pet:dialog-pin", (_event, payload) => {
 
 ipcMain.on("pet:drag-start", () => {
   if (flags.dragging) return;
+  if (!taskGuard.acquire("user:drag", PRIORITY.user)) return;
+  interruptLife("你拖动了我");
   if (flags.walking) stopWalk(false);
   const cursor = getCursor();
   flags.dragging = true;
@@ -1143,6 +1440,7 @@ ipcMain.on("pet:drag-start", () => {
 ipcMain.on("pet:drag-end", () => {
   if (!flags.dragging) return;
   flags.dragging = false;
+  taskGuard.release("user:drag");
   dragState = null;
   finishDrag();
   updateHitAndState();
@@ -1165,6 +1463,7 @@ ipcMain.on("pet:said", (_event, message) => {
 });
 
 ipcMain.on("pet:user", (_event, payload) => {
+  interruptLife("你发来了一条消息");
   const text = typeof payload?.text === "string" ? payload.text.trim() : "";
   const replyTo = typeof payload?.replyTo === "string" ? payload.replyTo : "";
   if (!text || !replyTo) {
@@ -1183,8 +1482,47 @@ ipcMain.on("pet:user", (_event, payload) => {
 });
 
 ipcMain.on("pet:touch", (_event, payload) => {
+  interruptLife("你摸了摸我的头");
   const seq = typeof payload?.seq === "string" && payload.seq ? payload.seq : null;
   sendJson({ type: "pet.touch", seq });
+});
+
+ipcMain.on("pet:pointer-state", (_event, payload) => {
+  pointerState = {
+    pressed: !!(payload && payload.pressed === true),
+    modifiers: !!(payload && payload.modifiers === true),
+  };
+  if (pointerState.pressed || pointerState.modifiers) reactionDetector.reset();
+});
+
+ipcMain.handle("pet:guard-acquire", (_event, payload) => {
+  const id = typeof payload?.id === "string" ? payload.id : "";
+  const priority = Number(payload?.priority);
+  return taskGuard.acquire(id, priority);
+});
+
+ipcMain.on("pet:guard-release", (_event, id) => {
+  if (typeof id === "string" && id) taskGuard.release(id);
+});
+
+ipcMain.on("pet:bubble-done", (_event, payload) => {
+  const kind = payload?.kind;
+  if (kind === "final") {
+    const batchId = typeof payload.batchId === "string" && payload.batchId ? payload.batchId : payload.seq;
+    taskGuard.release(`final:${batchId}`);
+  } else if (kind === "reaction") {
+    taskGuard.release(`bubble:${payload.seq}`);
+  }
+});
+
+ipcMain.on("pet:action-done", (_event, payload) => {
+  const token = typeof payload?.token === "string" ? payload.token : "";
+  if (token) taskGuard.release(token);
+  else if (lifeToken) { taskGuard.release(lifeToken); lifeToken = null; }
+});
+
+ipcMain.on("pet:event", (_event, payload) => {
+  if (payload && typeof payload.eventType === "string") sendEvent(payload.eventType, payload.details);
 });
 
 ipcMain.on("pet:history-req", (_event, payload) => {
@@ -1208,7 +1546,10 @@ ipcMain.on("menu:pick", (_event, actionId) => {
   if (!menuOpen) return;
   const id = typeof actionId === "string" ? actionId : "";
   closeMenu();
-  if (id) sendToRenderer("pet:play-action", { actionId: id });
+  if (!id) return;
+  const token = `action:${Date.now()}`;
+  if (!taskGuard.acquire(token, PRIORITY.action)) return;
+  sendToRenderer("pet:play-action", { actionId: id, token });
 });
 
 ipcMain.on("menu:close", () => { closeMenu(); });
@@ -1242,6 +1583,9 @@ if (!app.requestSingleInstanceLock()) {
     clearPendingUsers();
     if (settingsReloadTimer) clearTimeout(settingsReloadTimer);
     if (windowPosTimer) clearTimeout(windowPosTimer);
+    if (lifeTimer) clearInterval(lifeTimer);
+    stopWindowProbe();
+    saveLifeState();
     try { settingsWatcher?.close(); } catch { /* 忽略 */ }
     closeMenu();
     if (currentWs) {

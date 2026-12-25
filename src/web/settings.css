@@ -130,3 +130,48 @@ a { color: var(--accent); }
 /* 桌面端运行环境卡片 */
 .desktop-runtime .runtime-wide { margin: 4px 0; grid-column: 1 / -1; overflow-wrap: anywhere; }
 .desktop-runtime .life-actions { grid-column: 1 / -1; justify-content: flex-start; }
+
+/* 场景动作与台词搭配 */
+.pairing-list { grid-column: 1 / -1; display: grid; gap: 10px; }
+.pairing-item {
+  display: grid; gap: 6px; align-items: center; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas);
+  grid-template-columns: minmax(120px, 1fr) minmax(160px, 1.4fr) auto;
+}
+.pairing-item h3 { grid-column: 1 / -1; margin: 0; font-size: 13px; font-weight: 600; }
+.pairing-item select, .pairing-item input { min-width: 0; width: 100%; }
+.pairing-item button { white-space: nowrap; }
+@media (max-width: 640px) {
+  .pairing-item { grid-template-columns: 1fr; }
+}
+
+/* 沙箱扩展能力只读清单 */
+.capability-list { grid-column: 1 / -1; display: grid; gap: 6px; }
+.capability-row {
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas);
+}
+.capability-row small { grid-column: 1 / -1; }
+.capability-badge {
+  font-size: 12px; padding: 2px 8px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); white-space: nowrap;
+}
+.capability-badge[data-status="not_implemented"] { background: #fff4dc; color: #8a5b00; }
+.capability-badge[data-status="enabled"] { background: #e5f6ec; color: #2f7d4f; }
+
+/* 自主生活状态卡 */
+.life-status { grid-column: 1 / -1; font-weight: 600; }
+.life-meters { grid-column: 1 / -1; display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.life-meters .meter { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+.life-meters progress { width: 100%; accent-color: var(--accent); }
+
+/* 最近经历列表 */
+.life-options details { grid-column: 1 / -1; }
+.life-options summary { font-weight: 600; padding: 4px 0; }
+.experience-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 320px; overflow: auto; }
+.experience-list li {
+  display: grid; grid-template-columns: 150px 1fr; gap: 8px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas); font-size: 13px;
+}
+.experience-list time { color: var(--muted); font-size: 12px; }
+@media (max-width: 520px) { .experience-list li { grid-template-columns: 1fr; } }

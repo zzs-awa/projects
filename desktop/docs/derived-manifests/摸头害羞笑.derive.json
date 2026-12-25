@@ -1,0 +1,24 @@
+{
+  "id": "摸头害羞笑",
+  "name": "摸头害羞笑",
+  "category": "轻互动衍生",
+  "sources": {
+    "webp": "spritesheet/摸头害羞笑.webp"
+  },
+  "spritesheet": {
+    "frameWidth": 640,
+    "frameHeight": 360,
+    "columns": 8,
+    "rows": 4,
+    "frameCount": 26,
+    "fps": 12
+  },
+  "derivedFrom": {
+    "id": "害羞捂脸偷看",
+    "startFrame": 140,
+    "frameCount": 26
+  },
+  "bytes": 328766,
+  "quality": 0.85,
+  "durationSec": 2.17
+}

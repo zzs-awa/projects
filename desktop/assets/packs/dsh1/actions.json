@@ -2845,7 +2845,7 @@
         [
           15,
           94,
-          1.0
+          1
         ]
       ],
       "facing": "left"
@@ -2866,6 +2866,138 @@
         "fps": 6
       },
       "facing": "right"
+    },
+    {
+      "id": "挥手打招呼",
+      "name": "挥手打招呼",
+      "category": "轻互动衍生",
+      "sources": {
+        "webp": "spritesheet/挥手打招呼.webp"
+      },
+      "spritesheet": {
+        "frameWidth": 640,
+        "frameHeight": 360,
+        "columns": 8,
+        "rows": 3,
+        "frameCount": 24,
+        "fps": 12
+      },
+      "facing": "left",
+      "derivedFrom": {
+        "id": "举荧光棒应援",
+        "startFrame": 88,
+        "frameCount": 24
+      }
+    },
+    {
+      "id": "摸头害羞笑",
+      "name": "摸头害羞笑",
+      "category": "轻互动衍生",
+      "sources": {
+        "webp": "spritesheet/摸头害羞笑.webp"
+      },
+      "spritesheet": {
+        "frameWidth": 640,
+        "frameHeight": 360,
+        "columns": 8,
+        "rows": 4,
+        "frameCount": 26,
+        "fps": 12
+      },
+      "facing": "left",
+      "derivedFrom": {
+        "id": "害羞捂脸偷看",
+        "startFrame": 140,
+        "frameCount": 26
+      }
+    },
+    {
+      "id": "歪头探看",
+      "name": "歪头探看",
+      "category": "轻互动衍生",
+      "sources": {
+        "webp": "spritesheet/歪头探看.webp"
+      },
+      "spritesheet": {
+        "frameWidth": 640,
+        "frameHeight": 360,
+        "columns": 8,
+        "rows": 3,
+        "frameCount": 24,
+        "fps": 12
+      },
+      "facing": "left",
+      "derivedFrom": {
+        "id": "被阳光晃眼",
+        "startFrame": 16,
+        "frameCount": 24
+      }
+    },
+    {
+      "id": "发现东西",
+      "name": "发现东西",
+      "category": "轻互动衍生",
+      "sources": {
+        "webp": "spritesheet/发现东西.webp"
+      },
+      "spritesheet": {
+        "frameWidth": 640,
+        "frameHeight": 360,
+        "columns": 8,
+        "rows": 3,
+        "frameCount": 24,
+        "fps": 12
+      },
+      "facing": "left",
+      "derivedFrom": {
+        "id": "惊讶下巴掉",
+        "startFrame": 116,
+        "frameCount": 24
+      }
+    },
+    {
+      "id": "舒展筋骨",
+      "name": "舒展筋骨",
+      "category": "轻互动衍生",
+      "sources": {
+        "webp": "spritesheet/舒展筋骨.webp"
+      },
+      "spritesheet": {
+        "frameWidth": 640,
+        "frameHeight": 360,
+        "columns": 8,
+        "rows": 4,
+        "frameCount": 30,
+        "fps": 12
+      },
+      "facing": "left",
+      "derivedFrom": {
+        "id": "瑜伽树式",
+        "startFrame": 84,
+        "frameCount": 30
+      }
+    },
+    {
+      "id": "打盹呼吸",
+      "name": "打盹呼吸",
+      "category": "轻互动衍生",
+      "sources": {
+        "webp": "spritesheet/打盹呼吸.webp"
+      },
+      "spritesheet": {
+        "frameWidth": 640,
+        "frameHeight": 360,
+        "columns": 8,
+        "rows": 5,
+        "frameCount": 36,
+        "fps": 12
+      },
+      "facing": "left",
+      "derivedFrom": {
+        "id": "站着晃神打瞌睡",
+        "startFrame": 12,
+        "frameCount": 36
+      }
     }
   ]
 }

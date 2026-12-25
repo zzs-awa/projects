@@ -43,6 +43,7 @@ let latestReplySeq = null;
 let timerId = null;
 let timerStartedAt = 0;
 let remainingMs = 0;
+let guardSnapshot = { busy: false, size: 0, highest: 0, priorities: {} };
 
 // 对话框
 let dialogOpen = false;
@@ -266,9 +267,11 @@ function resetTimerForCurrent() {
 
 function showBubble(message) {
   current = message;
-  latestReplySeq = message.seq;
+  const isReaction = message.payload?.kind === "reaction";
+  // 反应气泡不参与回话链路，不写会话历史、不作为对话框的回复目标。
+  if (!isReaction) latestReplySeq = message.seq;
   // 空绑定例外：对话框打开时锁定为空，允许被第一个到达的有效气泡自动绑定一次。
-  if (dialogOpen && dialogTarget === null && emptyBindArmed) {
+  if (!isReaction && dialogOpen && dialogTarget === null && emptyBindArmed) {
     dialogTarget = message.seq;
     emptyBindArmed = false;
     fatalDisabled = false;
@@ -286,10 +289,21 @@ function showBubble(message) {
 
 function finishCurrent() {
   if (!current) return;
+  const done = current;
   current = null;
   clearTimer();
   renderBubbleState();
   measureAndSend();
+  const kind = done.payload?.kind;
+  if (kind === "reaction" || kind === "final") {
+    // final 批次可能分段：直到同批次不再有待播分段才释放占用。
+    const batchId = done.payload?.batchId;
+    const pendingBatch = kind === "final" && batchId
+      && finalBatches.some((batch) => batch.batchId === batchId);
+    if (!pendingBatch) {
+      try { window.pet.bubbleDone({ seq: done.seq, kind, batchId }); } catch { /* 主进程已关闭 */ }
+    }
+  }
   tryShowNext();
 }
 
@@ -346,6 +360,10 @@ function onSay(message) {
     tryShowNext();
     return;
   }
+  if (payload.kind === "reaction" && guardSnapshot.highest >= window.PetTaskGuard.PRIORITY.final) {
+    sendSaid(message.seq, false, "busy");
+    return;
+  }
   ordinaryQueue.push(message);
   while (ordinaryQueue.length > MAX_ORDINARY_QUEUE) {
     const dropped = ordinaryQueue.shift();
@@ -395,7 +413,8 @@ function actionTick(now) {
   if (!action) return;
   const sheet = action.sheet;
   const frameDuration = 1000 / (sheet.fps || 12);
-  let index = Math.floor((now - action.startedAt) / frameDuration);
+  // rAF 时间戳可能略早于 playAction 里的 performance.now()，必须夹到 0，避免 -1 帧画出空帧与错误 mask。
+  let index = Math.max(0, Math.floor((now - action.startedAt) / frameDuration));
   if (!action.loop) {
     if (index >= sheet.frameCount) {
       index = sheet.frameCount - 1;
@@ -456,6 +475,7 @@ function bakeMask(action, frameIndex) {
   if (cached) return cached;
   try {
     const sheet = action.sheet;
+    if (!Number.isInteger(frameIndex) || frameIndex < 0 || frameIndex >= sheet.frameCount) return null;
     if (!bakeCanvas) {
       bakeCanvas = document.createElement("canvas");
       bakeCtx = bakeCanvas.getContext("2d", { willReadFrequently: true });
@@ -517,14 +537,40 @@ function resumeBaseAction() {
   else playIdle();
 }
 
-function playTempAction(actionId) {
+function playTempAction(actionId, token) {
   void playAction(actionId, {
     loop: false,
     temp: true,
     onDone: (played) => {
       if (currentAction === played) resumeBaseAction();
+      if (token) { try { window.pet.actionDone({ token }); } catch { /* 主进程已关闭 */ } }
     },
   });
+}
+
+function onReaction(payload) {
+  if (payload?.actionId) playTempAction(payload.actionId, `reaction:${payload.scene}`);
+}
+
+function onLifeActivity(payload) {
+  if (payload?.actionId) playTempAction(payload.actionId);
+}
+
+function onPreview(payload) {
+  if (payload?.actionId) playTempAction(payload.actionId);
+  const line = typeof payload?.line === "string" ? payload.line.trim().slice(0, 40) : "";
+  if (!line) return;
+  const message = {
+    type: "say",
+    seq: `preview-${Date.now()}`,
+    payload: { text: line, kind: "reaction", replyTo: null, dwellMs: 2100 },
+  };
+  if (current) ordinaryQueue.push(message);
+  else showBubble(message);
+}
+
+function onGuard(snapshot) {
+  if (snapshot && typeof snapshot === "object") guardSnapshot = snapshot;
 }
 
 function findPeekActionId() {
@@ -973,7 +1019,7 @@ function onSpriteSingle() {
   openDialog();
 }
 
-function onSpriteDouble() {
+async function onSpriteDouble() {
   if (peeking) {
     restorePeekAndOpenDialog();
     return;
@@ -984,7 +1030,13 @@ function onSpriteDouble() {
   const pool = packInfo.actions.filter((action) => !exclude.has(action.id));
   if (!pool.length) return;
   const pick = pool[Math.floor(Math.random() * pool.length)];
-  playTempAction(pick.id);
+  const token = `action:touch-${Date.now()}`;
+  let granted = true;
+  try {
+    granted = await window.pet.guardAcquire({ id: token, priority: window.PetTaskGuard.PRIORITY.action });
+  } catch { granted = false; }
+  if (!granted) return;
+  playTempAction(pick.id, token);
   const now = performance.now();
   if (now - lastTouchAt >= TOUCH_COOLDOWN_MS) {
     lastTouchAt = now;
@@ -1033,16 +1085,29 @@ function setupGestures() {
     onRightClick: () => { if (menuOpen || performance.now() < suppressClickUntil) return; onSpriteRightClick(); },
   });
 
+  // 把皮套自身窗口收到的按键/修饰键状态同步给主进程判定器，不安装全局钩子。
+  const syncPointerState = (event, pressed) => {
+    try {
+      window.pet.pointerState({
+        pressed: pressed === true,
+        modifiers: !!(event.ctrlKey || event.shiftKey || event.altKey || event.metaKey),
+      });
+    } catch { /* 主进程已关闭 */ }
+  };
+
   el.pet.addEventListener("mousedown", (event) => {
     if (event.button !== 0) return;
     if (menuOpen) return;
+    syncPointerState(event, true);
     recognizer.pointerDown({ button: 0, x: event.screenX, y: event.screenY, now: performance.now() });
   });
   window.addEventListener("mousemove", (event) => {
+    syncPointerState(event, (event.buttons & 1) === 1);
     if (!recognizer || !recognizer.pressed) return;
     recognizer.pointerMove({ x: event.screenX, y: event.screenY, now: performance.now() });
   });
   window.addEventListener("mouseup", (event) => {
+    syncPointerState(event, false);
     if (!recognizer) return;
     if (event.button === 0) recognizer.pointerUp({ x: event.screenX, y: event.screenY, now: performance.now() });
   });
@@ -1221,7 +1286,11 @@ document.addEventListener("DOMContentLoaded", () => {
   window.pet.onLayout(applyLayout);
   window.pet.onSettings(onSettings);
   window.pet.onMenuClosed(onMenuClosed);
-  window.pet.onPlayAction((payload) => { if (payload?.actionId) playTempAction(payload.actionId); });
+  window.pet.onPlayAction((payload) => { if (payload?.actionId) playTempAction(payload.actionId, payload.token); });
+  window.pet.onGuard(onGuard);
+  window.pet.onReaction(onReaction);
+  window.pet.onLifeActivity(onLifeActivity);
+  window.pet.onPreview(onPreview);
   window.pet.onWalkStart(onWalkStart);
   window.pet.onWalkStop(onWalkStop);
   window.pet.onRebuild(onRebuild);

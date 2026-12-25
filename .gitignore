@@ -8,3 +8,4 @@ window.json
 release-out/
 release-output/
 .DS_Store
+*.tmp

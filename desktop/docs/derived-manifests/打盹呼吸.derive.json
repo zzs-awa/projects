@@ -1,0 +1,24 @@
+{
+  "id": "打盹呼吸",
+  "name": "打盹呼吸",
+  "category": "轻互动衍生",
+  "sources": {
+    "webp": "spritesheet/打盹呼吸.webp"
+  },
+  "spritesheet": {
+    "frameWidth": 640,
+    "frameHeight": 360,
+    "columns": 8,
+    "rows": 5,
+    "frameCount": 36,
+    "fps": 12
+  },
+  "derivedFrom": {
+    "id": "站着晃神打瞌睡",
+    "startFrame": 12,
+    "frameCount": 36
+  },
+  "bytes": 456974,
+  "quality": 0.85,
+  "durationSec": 3
+}

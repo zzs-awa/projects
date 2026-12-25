@@ -1,0 +1,24 @@
+{
+  "id": "舒展筋骨",
+  "name": "舒展筋骨",
+  "category": "轻互动衍生",
+  "sources": {
+    "webp": "spritesheet/舒展筋骨.webp"
+  },
+  "spritesheet": {
+    "frameWidth": 640,
+    "frameHeight": 360,
+    "columns": 8,
+    "rows": 4,
+    "frameCount": 30,
+    "fps": 12
+  },
+  "derivedFrom": {
+    "id": "瑜伽树式",
+    "startFrame": 84,
+    "frameCount": 30
+  },
+  "bytes": 381832,
+  "quality": 0.85,
+  "durationSec": 2.5
+}

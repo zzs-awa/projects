@@ -12,8 +12,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Context } from "whalelife";
 import { Bridge, DEFAULT_PORT_END, DEFAULT_PORT_START } from "./src/bridge.ts";
+import {
+  capabilityListView,
+  checkCapability,
+  normalizeGranted,
+} from "./src/capabilities.ts";
 import { launchDesktop, type LaunchedPet } from "./src/desktop.ts";
-import { ELECTRON_VERSION, downloadElectronRuntime, resolveElectronExecutable } from "./src/electron-runtime.ts";
+import { ELECTRON_VERSION, downloadElectronRuntime, electronTarget, resolveElectronExecutable } from "./src/electron-runtime.ts";
+import { EVENT_TYPES, ExperienceLog } from "./src/experience.ts";
 import { emptyHistoryPage, readHistoryPage } from "./src/history.ts";
 import {
   DEFAULT_SETTINGS,
@@ -36,21 +42,50 @@ const SENDER = "local-user";
 const PERMISSION = "full";
 const WEB_BASE = "/plugins/dafeiyu/";
 
-// 摸头句子池：宿主本地出，不调模型、不写会话历史，只走普通 interim 气泡队列。
-const TOUCH_SENTENCES = [
-  "嗯？摸摸头。",
-  "诶嘿，被摸到了。",
-  "再摸一下也可以啦。",
-  "头发要乱啦——",
-  "唔……这样很舒服。",
-  "今天也辛苦啦。",
-  "摸头收到，回你一个笑。",
-  "好呀，我在这里呢。",
-  "被摸得有点不好意思了。",
-  "呼噜呼噜，继续摸吧。",
-  "嘿嘿，心情变好了。",
-  "别光摸头，也跟我说说话呀。",
-];
+// 场景句子池：宿主本地出，不调模型、不写会话历史，只走低优先级 reaction 气泡队列。
+const SCENE_SENTENCES = {
+  hover_greeting: [
+    "嗨，这边这边～",
+    "盯着我干嘛，想我啦？",
+    "哎，找我呀？",
+    "你停下来啦，挥个手～",
+    "我在这里呢。",
+  ],
+  head_pat: [
+    "嗯？摸摸头。",
+    "诶嘿，被摸到了。",
+    "再摸一下也可以啦。",
+    "头发要乱啦——",
+    "唔……这样很舒服。",
+    "今天也辛苦啦。",
+    "摸头收到，回你一个笑。",
+    "好呀，我在这里呢。",
+    "被摸得有点不好意思了。",
+    "呼噜呼噜，继续摸吧。",
+    "嘿嘿，心情变好了。",
+    "别光摸头，也跟我说说话呀。",
+  ],
+  window_peek: [
+    "谁把窗户挪到我鼻尖啦？",
+    "借个窗沿，探个头。",
+    "给我留个小角落呗。",
+    "咦，窗户靠过来了。",
+    "偷偷看一眼～",
+  ],
+} as const;
+type ReactionScene = keyof typeof SCENE_SENTENCES;
+const REACTION_SCENES = new Set<string>(Object.keys(SCENE_SENTENCES));
+const REACTION_COOLDOWN_MS: Record<ReactionScene, number> = {
+  hover_greeting: 45000,
+  head_pat: 8000,
+  window_peek: 35000,
+};
+const REACTION_DWELL_MS = 2100;
+const SCENE_SETTING_KEY: Record<ReactionScene, "hoverGreeting" | "headPat" | "windowPeek"> = {
+  hover_greeting: "hoverGreeting",
+  head_pat: "headPat",
+  window_peek: "windowPeek",
+};
 
 interface HostConfig {
   portStart: number;
@@ -135,6 +170,19 @@ async function readCatalog(desktopDir: string, packId: string): Promise<Catalog>
   return { packs, actions };
 }
 
+async function readRoles(desktopDir: string, packId: string): Promise<Record<string, string>> {
+  try {
+    const parsed = JSON.parse(await readFile(join(desktopDir, "assets", "packs", packId, "roles.json"), "utf8"));
+    const roles = parsed?.roles;
+    if (!roles || typeof roles !== "object" || Array.isArray(roles)) return {};
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(roles)) {
+      if (typeof value === "string" && value) out[key] = value;
+    }
+    return out;
+  } catch { return {}; }
+}
+
 export async function apply(ctx: Context) {
   let saved: Partial<HostConfig> = {};
   try { saved = await ctx.config.read<Partial<HostConfig>>("config.json"); } catch { saved = {}; }
@@ -172,7 +220,38 @@ export async function apply(ctx: Context) {
     progress: 0,
     message: "",
   };
-  let lastTouchSentence = "";
+  const lastSceneSentence: Partial<Record<ReactionScene, string>> = {};
+  const lastReactionAt: Partial<Record<ReactionScene, number>> = {};
+  const expLog = new ExperienceLog(join(DATA_DIR, "experiences.jsonl"));
+  await expLog.load();
+  expLog.record("main", "system.started");
+
+  // 沙箱授权集：宿主是唯一权威；ctx.sandbox 仅为占位适配层，以宿主最终 API 为准。
+  let grantedCapabilities: string[] = [];
+  let capabilityVersion = 1;
+  let lifeState: Record<string, unknown> | null = null;
+  const sendCapabilities = () => {
+    return bridge.send({ type: "host.capabilities", granted: grantedCapabilities, version: capabilityVersion });
+  };
+  const setGrantedCapabilities = (raw: unknown): boolean => {
+    const next = normalizeGranted(raw);
+    if (next.length === grantedCapabilities.length && next.every((id, index) => id === grantedCapabilities[index])) return false;
+    grantedCapabilities = next;
+    capabilityVersion++;
+    sendCapabilities();
+    return true;
+  };
+  const readSandboxGranted = async (): Promise<string[]> => {
+    const sandbox = (ctx as any).sandbox;
+    if (!sandbox || typeof sandbox !== "object") return [];
+    try {
+      if (typeof sandbox.getGrantedCapabilities === "function") {
+        return normalizeGranted(await sandbox.getGrantedCapabilities());
+      }
+      if (Array.isArray(sandbox.grantedCapabilities)) return normalizeGranted(sandbox.grantedCapabilities);
+    } catch { /* 沙箱读取失败一律按未授权处理 */ }
+    return [];
+  };
 
   const rememberAck = (id: string, ack: { ok: boolean; code: string }) => {
     ackCache.set(id, ack);
@@ -202,6 +281,10 @@ export async function apply(ctx: Context) {
     logger: ctx.logger,
     portStart: config.portStart,
     portEnd: config.portEnd,
+    onReady: () => {
+      // 重连或首次连接时下发当前授权集；旧皮套忽略未知 type。
+      sendCapabilities();
+    },
     onDisconnect: () => {
       // §5：断开即清 seq 映射与 user.ack 重复缓存；不补发、不猜会话。
       seqMap.clear();
@@ -213,6 +296,11 @@ export async function apply(ctx: Context) {
       else if (message.type === "said") handleSaid(message);
       else if (message.type === "pet.touch") void handleTouch(message);
       else if (message.type === "pet.history.req") void handleHistoryRequest(message);
+      else if (message.type === "pet.reaction") void handleReaction(message);
+      else if (message.type === "pet.event") handleEvent(message);
+      else if (message.type === "pet.life.state") handleLifeState(message);
+      else if (message.type === "pet.capability.request") handleCapabilityRequest(message);
+      // pet.drop / pet.desktop.event 仅协议占位，当前不处理、不落盘、不触发任何能力体。
     },
   });
 
@@ -352,32 +440,105 @@ export async function apply(ctx: Context) {
       });
   };
 
-  // 摸头：宿主本地句子池出一句 interim，绑定当前 Web 会话；不调模型、不写会话历史。
-  const pickTouchSentence = (): string => {
-    const pool = TOUCH_SENTENCES.length > 1 ? TOUCH_SENTENCES.filter((item) => item !== lastTouchSentence) : TOUCH_SENTENCES;
-    const choice = pool[Math.floor(Math.random() * pool.length)] ?? TOUCH_SENTENCES[0];
-    lastTouchSentence = choice;
+  // 反应气泡：低优先级 interim，不写 seqMap、不调模型、不写会话历史、不可作为回话目标。
+  const sendReaction = (text: string): boolean => {
+    if (!bridge.isReady()) return false;
+    const clean = text.trim().slice(0, SETTINGS_LIMITS.lineMaxChars);
+    if (!clean) return false;
+    return bridge.send({
+      type: "say",
+      seq: nextSeq(),
+      payload: { text: clean, kind: "reaction", replyTo: null, dwellMs: REACTION_DWELL_MS },
+    });
+  };
+
+  const pickSceneSentence = (scene: ReactionScene, custom?: string): string => {
+    if (custom) return custom.trim().slice(0, SETTINGS_LIMITS.lineMaxChars);
+    const pool = SCENE_SENTENCES[scene];
+    const candidates = pool.length > 1 ? pool.filter((item) => item !== lastSceneSentence[scene]) : pool;
+    const choice = candidates[Math.floor(Math.random() * candidates.length)] ?? pool[0];
+    lastSceneSentence[scene] = choice;
     return choice;
   };
 
-  const handleTouch = async (_message: Record<string, unknown>) => {
-    if (!channel) return;
+  const reactionAllowed = (scene: ReactionScene, now = Date.now()): boolean => {
+    if (!channel || !bridge.isReady()) return false;
+    if (settings.life.quietMode) return false;
+    if (!settings.touch && scene === "head_pat") return false;
+    if (!settings.interactions[SCENE_SETTING_KEY[scene]]) return false;
+    const cooldown = REACTION_COOLDOWN_MS[scene] * settings.interactions.cooldownScale;
+    return now - (lastReactionAt[scene] ?? -Infinity) >= cooldown;
+  };
+
+  const emitReaction = async (scene: ReactionScene, custom?: string, recordFact = true) => {
+    if (!reactionAllowed(scene)) return false;
+    const now = Date.now();
+    lastReactionAt[scene] = now;
     try {
       const current = await ctx.sessions.current();
-      if (typeof current !== "string" || !current) return;
-      try {
-        await ensureBound(current);
-      } catch (error) {
-        ctx.logger.warn("摸头无法绑定当前会话，本次不冒泡", { sessionId: current, error: errorText(error) });
-        return;
+      if (typeof current !== "string" || !current) return false;
+      try { await ensureBound(current); }
+      catch (error) {
+        ctx.logger.warn("轻互动无法绑定当前会话，本次不冒泡", { scene, sessionId: current, error: errorText(error) });
+        return false;
       }
-      const result = sendInterim(current, pickTouchSentence());
-      if (!result.ok && result.code !== "not_connected") {
-        ctx.logger.warn("摸头句子未发出", { code: result.code });
+      if (settings.interactions.speech && custom !== null) {
+        const line = pickSceneSentence(scene, custom);
+        if (!sendReaction(line)) return false;
       }
+      if (recordFact) expLog.record("main", `reaction.${scene}` as any, { scene });
+      return true;
     } catch (error) {
-      ctx.logger.warn("摸头处理失败", { error: errorText(error) });
+      ctx.logger.warn("轻互动处理失败", { scene, error: errorText(error) });
+      return false;
     }
+  };
+
+  // 双击摸头：与揉头共用场景句子池与冷却，避免重复叠播。
+  const handleTouch = async (_message: Record<string, unknown>) => {
+    await emitReaction("head_pat", undefined, true);
+  };
+
+  // 鼠标停留 / 揉头 / 窗口偶遇：由皮套纯判定器触发，宿主只校验场景、冷却与台词。
+  const handleReaction = async (message: Record<string, unknown>) => {
+    const scene = typeof message.scene === "string" ? message.scene : "";
+    if (!REACTION_SCENES.has(scene)) return;
+    if (scene === "window_peek" && !grantedCapabilities.includes("window.geometry")) return;
+    await emitReaction(scene as ReactionScene, undefined, true);
+  };
+
+  const handleEvent = (message: Record<string, unknown>) => {
+    // pet.event 使用 eventType 避免与消息 type 字段冲突。
+    const type = typeof message.eventType === "string" ? message.eventType : "";
+    if (!EVENT_TYPES.has(type)) return;
+    const rawDetails = message.details && typeof message.details === "object" && !Array.isArray(message.details)
+      ? message.details as Record<string, unknown> : {};
+    const allowed = ["runId", "activity", "phase", "reason", "decision", "interruptedBy", "source", "direction", "scene"];
+    const details: Record<string, string> = {};
+    for (const key of allowed) {
+      if (typeof rawDetails[key] === "string") details[key] = rawDetails[key].slice(0, 80);
+    }
+    expLog.append({
+      id: typeof message.id === "string" && message.id.length <= 200 ? message.id : undefined,
+      petId: "main",
+      type,
+      details,
+      at: typeof message.at === "number" && Number.isFinite(message.at) ? message.at : Date.now(),
+    });
+  };
+
+  const handleLifeState = (message: Record<string, unknown>) => {
+    const state = message.state && typeof message.state === "object" && !Array.isArray(message.state)
+      ? message.state as Record<string, unknown> : null;
+    if (state) lifeState = state;
+  };
+
+  const handleCapabilityRequest = (message: Record<string, unknown>) => {
+    const id = typeof message.id === "string" ? message.id : "";
+    if (!id) return;
+    const code = checkCapability(id, grantedCapabilities).code;
+    expLog.record("main", "capability.called", { capabilityId: id, code });
+    // 只做 UI 提示，不自动提权、不执行能力体。
   };
 
   // 历史翻页：只读本会话原始事件；拿不准就回空表。
@@ -487,6 +648,30 @@ export async function apply(ctx: Context) {
     },
   });
 
+  // 连续经历按需查询：普通聊天不自动检索，仅在用户明确问「刚才你在干什么 / 我做了什么」时由模型调用。
+  ctx.tools.register({
+    name: "pet_memory",
+    description: "查询桌宠最近真实发生过的活动事实（如「刚才你在干什么」「我做了什么」）。普通聊天不要调用；只在用户明确询问近期经历时使用。事实不足时返回「无法确认」，不要补编。",
+    danger: "safe",
+    schema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "用户的问题关键词，可留空查看最近事实。" },
+      },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const query = typeof args?.query === "string" ? args.query.trim().slice(0, 120) : "";
+      const view = expLog.view("main", query);
+      const rows = (query ? view.relevant : view.recent).slice(-8);
+      if (!rows.length) {
+        return { ok: true, confirmed: false, text: "无法确认：没有记录到可核对的近期经历。" };
+      }
+      const text = rows.map((item) => item.text).join("；");
+      return { ok: true, confirmed: true, text, at: rows[rows.length - 1].at };
+    },
+  });
+
   // 宿主发起入口：由宿主或自主功能调用，插件自己不定时开场。
   ctx.provide("dafeiyu", {
     async open(options: { text?: string } = {}) {
@@ -559,11 +744,16 @@ export async function apply(ctx: Context) {
         if (!electronPath) {
           electronState.status = "downloading";
           electronState.progress = 0;
-          electronState.message = `正在下载官方 Electron ${ELECTRON_VERSION} 运行时…`;
+          electronState.message = `正在下载 Electron ${ELECTRON_VERSION} 运行时${settings.electronMirror ? "（自定义镜像）" : "（官方 Release）"}…`;
           try {
+            const mirror = settings.electronMirror;
+            const urlOverride = mirror
+              ? mirror.replaceAll("{version}", ELECTRON_VERSION).replaceAll("{zipName}", electronTarget().zipName)
+              : undefined;
             const result = await downloadElectronRuntime({
               dataDir: DATA_DIR,
               logger: ctx.logger,
+              urlOverride,
               onProgress: (p) => {
                 if (p.phase === "downloading") {
                   electronState.status = "downloading";
@@ -581,7 +771,7 @@ export async function apply(ctx: Context) {
             electronPath = result.electronPath;
           } catch (error) {
             electronState.status = "error";
-            electronState.message = `运行时下载/安装失败：${errorText(error)}`;
+            electronState.message = `运行时下载/安装失败：${errorText(error)}；可点「安装运行时并启动」重试，或在「外观」页填写国内镜像模板（仍按固定 SHA-256 校验）。`;
             ctx.logger.warn("Electron 运行时获取失败", { error: errorText(error) });
             return;
           }
@@ -608,7 +798,7 @@ export async function apply(ctx: Context) {
   };
 
   const aboutInfo = async () => {
-    let version = "0.12.0";
+    let version = "0.16.0";
     try {
       const pkg = JSON.parse(await readFile(join(HERE, "package.json"), "utf8"));
       if (typeof pkg?.version === "string") version = pkg.version;
@@ -627,13 +817,56 @@ export async function apply(ctx: Context) {
 
   const buildState = async () => {
     const catalog = await readCatalog(config.desktopDir, settings.pack);
+    const view = expLog.view("main");
     return {
       settings,
       defaults: DEFAULT_SETTINGS,
       limits: SETTINGS_LIMITS,
       packs: catalog.packs,
       actions: catalog.actions,
+      roles: await readRoles(config.desktopDir, settings.pack),
+      capabilities: capabilityListView(grantedCapabilities),
+      capabilityVersion,
+      aiPlanSupported: false,
+      lifeState,
+      experience: { current: view.current, previous: view.previous, recent: view.recent },
       about: await aboutInfo(),
+    };
+  };
+
+  const redactDiagnosticText = (input: string): string => input
+    .replace(/\b[0-9a-f]{64}\b/gi, "[token]")
+    .replace(/[A-Za-z]:\\[^\s"'<>]+|\/(?:Users|home|tmp|var)[^\s"'<>]+/g, "[path]")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, "[ip]")
+    .slice(0, 4000);
+
+  const diagnosticInfo = async () => {
+    const about = await aboutInfo();
+    const view = expLog.view("main");
+    let logTail = "";
+    try {
+      logTail = redactDiagnosticText((await readFile(about.logPath, "utf8")).split(/\r?\n/).slice(-40).join("\n"));
+    } catch { /* 日志文件不可读时留空 */ }
+    return {
+      schemaVersion: 1,
+      generatedAt: new Date().toISOString(),
+      version: about.version,
+      connected: about.connected,
+      electronVersion: about.electronVersion,
+      electron: about.electron,
+      capabilities: capabilityListView(grantedCapabilities),
+      capabilityVersion,
+      aiPlanSupported: false,
+      lifeState,
+      experience: {
+        current: view.current,
+        previous: view.previous,
+        recent: view.recent.slice(-20).map((item) => ({
+          id: item.id, at: item.at, type: item.type, actor: item.actor, text: item.text, details: item.details,
+        })),
+      },
+      logTail,
+      privacy: "已移除 token、完整路径、IP 与聊天正文；仅含最近 20 条事实摘要与日志尾部 40 行。",
     };
   };
 
@@ -709,10 +942,42 @@ export async function apply(ctx: Context) {
           limits: SETTINGS_LIMITS,
           packs: catalog.packs,
           actions: catalog.actions,
+          roles: await readRoles(config.desktopDir, next.pack),
+          capabilities: capabilityListView(grantedCapabilities),
+          capabilityVersion,
+          aiPlanSupported: false,
+          lifeState,
+          experience: (() => { const view = expLog.view("main"); return { current: view.current, previous: view.previous, recent: view.recent }; })(),
           about: await aboutInfo(),
         });
       } catch (error) {
         ctx.logger.warn("保存设置失败", { error: errorText(error) });
+        sendJson(res, 400, { error: errorText(error) });
+      }
+    }));
+    webDisposers.push(ctx.web.page(`${WEB_BASE}api/diagnostic`, async (_req, res) => {
+      try {
+        sendJson(res, 200, await diagnosticInfo());
+      } catch (error) {
+        sendJson(res, 500, { error: errorText(error) });
+      }
+    }));
+    webDisposers.push(ctx.web.api(`${WEB_BASE}api/preview`, async (req, res) => {
+      try {
+        const input = await readJsonBody(req);
+        const scene = typeof input?.scene === "string" ? input.scene : "";
+        if (!REACTION_SCENES.has(scene)) { sendJson(res, 400, { error: "不支持的互动场景" }); return; }
+        const catalog = await readCatalog(config.desktopDir, settings.pack);
+        const actionId = typeof input.actionId === "string" ? input.actionId : "";
+        if (actionId && !catalog.actions.some((item) => item.id === actionId)) {
+          sendJson(res, 400, { error: "动作不在当前动作包内" });
+          return;
+        }
+        const rawLine = typeof input.line === "string" ? input.line.trim().slice(0, SETTINGS_LIMITS.lineMaxChars) : "";
+        const line = rawLine || pickSceneSentence(scene as ReactionScene);
+        const sent = bridge.send({ type: "host.preview", actionId, scene, line });
+        sendJson(res, 200, { ok: sent, actionId, line, code: sent ? "ok" : "not_connected" });
+      } catch (error) {
         sendJson(res, 400, { error: errorText(error) });
       }
     }));
@@ -744,6 +1009,7 @@ export async function apply(ctx: Context) {
 
   try {
     await bridge.start();
+    setGrantedCapabilities(await readSandboxGranted());
     if (config.autoLaunch) void ensureDesktopLaunched(false);
   } catch (error) {
     // 监听失败不能让 WhaleLife 卡住或反复刷错误；pet_say 会按未连接返回。
@@ -758,6 +1024,7 @@ export async function apply(ctx: Context) {
       }
       try { pet?.stop(); } catch { /* 已退出 */ }
       try { channel?.dispose(); } catch { /* 已清理 */ }
+      try { await expLog.flush(); } catch { /* 已刷新 */ }
       try { await bridge.close(); } catch { /* 已关闭 */ }
     },
   }));

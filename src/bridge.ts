@@ -230,8 +230,17 @@ export class Bridge {
       return;
     }
     if (message.type === "pong" || message.type === "hello") return;
-    // 方案 v0.10 的 user/said 与《完善与调整 v0.4》的 pet.touch / pet.history.req 都交给插件处理。
-    if (message.type === "user" || message.type === "said" || message.type === "pet.touch" || message.type === "pet.history.req") {
+    // 方案 v0.10 的 user/said、《完善与调整 v0.4》的 pet.touch / pet.history.req，
+    // 以及 v0.13.0/v0.16.0 的轻互动、事实与能力占位消息。
+    // pet.drop / pet.desktop.event 仅做白名单校验，当前不发送、不注册监听。
+    if (
+      message.type === "user" || message.type === "said" ||
+      message.type === "pet.touch" || message.type === "pet.history.req" ||
+      message.type === "pet.reaction" || message.type === "pet.event" ||
+      message.type === "pet.life.state" ||
+      message.type === "pet.capability.request" ||
+      message.type === "pet.drop" || message.type === "pet.desktop.event"
+    ) {
       this.onMessage?.(message);
       return;
     }

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-25",
+  "method": "从 dsh1 现有透明 WebP 精灵图逐帧盘点后裁切干净起止段，按 8 列 640x360 重新排版；保留完整 alpha 与透明背景，单图不超过 1,500,000 字节。",
+  "license": "CC BY-NC-SA 4.0（禁止商用、须署名、相同方式共享）；衍生自上游 PC2005-cloud/dsh-pet 固定提交 b78e3fcf 的立绘形象。",
+  "specs": [
+    { "id": "挥手打招呼", "name": "挥手打招呼", "category": "轻互动衍生", "sourceId": "举荧光棒应援", "startFrame": 88, "frameCount": 24, "fps": 12, "role": "hoverGreeting", "maxBytes": 1500000 },
+    { "id": "摸头害羞笑", "name": "摸头害羞笑", "category": "轻互动衍生", "sourceId": "害羞捂脸偷看", "startFrame": 140, "frameCount": 26, "fps": 12, "role": "headPat", "maxBytes": 1500000 },
+    { "id": "歪头探看", "name": "歪头探看", "category": "轻互动衍生", "sourceId": "被阳光晃眼", "startFrame": 16, "frameCount": 24, "fps": 12, "role": "windowPeek", "maxBytes": 1500000 },
+    { "id": "发现东西", "name": "发现东西", "category": "轻互动衍生", "sourceId": "惊讶下巴掉", "startFrame": 116, "frameCount": 24, "fps": 12, "role": "discover", "maxBytes": 1500000 },
+    { "id": "舒展筋骨", "name": "舒展筋骨", "category": "轻互动衍生", "sourceId": "瑜伽树式", "startFrame": 84, "frameCount": 30, "fps": 12, "role": "stretch", "maxBytes": 1500000 },
+    { "id": "打盹呼吸", "name": "打盹呼吸", "category": "轻互动衍生", "sourceId": "站着晃神打瞌睡", "startFrame": 12, "frameCount": 36, "fps": 12, "role": "nap", "maxBytes": 1500000 }
+  ]
+}

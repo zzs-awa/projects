@@ -1,0 +1,24 @@
+{
+  "id": "挥手打招呼",
+  "name": "挥手打招呼",
+  "category": "轻互动衍生",
+  "sources": {
+    "webp": "spritesheet/挥手打招呼.webp"
+  },
+  "spritesheet": {
+    "frameWidth": 640,
+    "frameHeight": 360,
+    "columns": 8,
+    "rows": 3,
+    "frameCount": 24,
+    "fps": 12
+  },
+  "derivedFrom": {
+    "id": "举荧光棒应援",
+    "startFrame": 88,
+    "frameCount": 24
+  },
+  "bytes": 319390,
+  "quality": 0.85,
+  "durationSec": 2
+}
