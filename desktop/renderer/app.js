@@ -55,6 +55,8 @@ let draft = "";
 let inputFocused = false;
 let statusTimer = null;
 let resizing = null;
+let moving = null; // 拖标题栏移动对话框：{ startX, startY, x, y }（屏幕坐标）
+let windowOrigin = { x: 0, y: 0 }; // 最近一次 layout.window 的屏幕坐标（算对话框屏幕坐标用）
 
 // 菜单 / 手势 / 溜达
 let menuOpen = false;
@@ -115,6 +117,9 @@ function setStatus(text, tone = "info", hideAfter = 0) {
 
 function applyLayout(layout) {
   if (!layout) return;
+  if (layout.window) {
+    windowOrigin = { x: Math.round(Number(layout.window.x) || 0), y: Math.round(Number(layout.window.y) || 0) };
+  }
   const wasPeeking = peeking;
   peeking = !!(layout.peek && layout.peek.side);
   peekSide = peeking ? layout.peek.side : null;
@@ -148,6 +153,7 @@ function applyLayout(layout) {
     el.dialog.style.top = `${layout.dialog.y}px`;
     el.dialog.style.width = `${layout.dialog.width}px`;
     el.dialog.style.height = `${layout.dialog.height}px`;
+    scheduleHistoryOverflow();
   }
 }
 
@@ -577,6 +583,22 @@ function focusInput() {
   }
 }
 
+// 对话框左上角的屏幕坐标（用来把「拖标题栏 / 拉右下角」的起点钉住）。
+function dialogScreenRect() {
+  const rect = el.dialog.getBoundingClientRect();
+  return {
+    x: Math.round(windowOrigin.x + rect.left),
+    y: Math.round(windowOrigin.y + rect.top),
+    w: Math.max(1, Math.round(rect.width)),
+    h: Math.max(1, Math.round(rect.height)),
+  };
+}
+
+function pinDialog(x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  try { window.pet.dialogPin({ x: Math.round(x), y: Math.round(y) }); } catch { /* 主进程已关闭 */ }
+}
+
 function applyDialogSize() {
   el.dialog.style.width = `${dialogW}px`;
   el.dialog.style.height = `${dialogH}px`;
@@ -618,6 +640,8 @@ function closeDialog(reason) {
   draft = "";
   el.input.value = "";
   inputFocused = false;
+  moving = null;
+  resizing = null;
   el.dialog.hidden = true;
   cancelHistory();
   setStatus("", "info", 0);
@@ -711,8 +735,22 @@ function renderHistory(scrollToBottom) {
     const text = document.createElement("div");
     text.className = "history-text";
     text.textContent = group.text;
-    text.addEventListener("click", () => text.classList.toggle("expanded"));
-    item.append(role, text);
+    text.addEventListener("click", () => {
+      text.classList.toggle("expanded");
+      syncHistoryOverflow();
+    });
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "history-more";
+    more.hidden = true;
+    more.textContent = "展开全文";
+    more.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      text.classList.toggle("expanded");
+      syncHistoryOverflow();
+    });
+    item.append(role, text, more);
     if (group.truncated) {
       const note = document.createElement("div");
       note.className = "history-note";
@@ -723,6 +761,36 @@ function renderHistory(scrollToBottom) {
   }
   if (scrollToBottom) {
     el.history.scrollTop = el.history.scrollHeight;
+  }
+  scheduleHistoryOverflow();
+}
+
+let overflowRaf = 0;
+
+function scheduleHistoryOverflow() {
+  if (overflowRaf) return;
+  overflowRaf = requestAnimationFrame(() => {
+    overflowRaf = 0;
+    syncHistoryOverflow();
+  });
+}
+
+// 超过四行的历史消息被 line-clamp 截住，本来只有点一下才展开；没提示看着就像字丢了。
+// 这里给真被截过的条目亮出「展开全文 / 收起」开关（没被截的不显示）。
+function syncHistoryOverflow() {
+  if (!dialogOpen) return;
+  for (const item of el.historyList.children) {
+    const text = item.querySelector(".history-text");
+    const more = item.querySelector(".history-more");
+    if (!text || !more) continue;
+    const expanded = text.classList.contains("expanded");
+    if (!expanded) {
+      if (text.scrollHeight > text.clientHeight + 1) item.dataset.clipped = "1";
+      else delete item.dataset.clipped;
+    }
+    const clipped = item.dataset.clipped === "1";
+    more.hidden = !clipped;
+    more.textContent = expanded ? "收起" : "展开全文";
   }
 }
 
@@ -1049,14 +1117,30 @@ function bindDialogEvents() {
     if (dialogOpen && !draft.trim()) closeDialog("blur");
   });
 
-  // 对话框拉大小
+  // 拖标题栏移动对话框：把左上角钉在屏幕坐标上，主进程按它算对话框位置。
+  el.dialogHeader.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
+    if (event.target === el.dialogClose || el.dialogClose.contains(event.target)) return;
+    event.preventDefault();
+    const rect = dialogScreenRect();
+    moving = { startX: event.screenX, startY: event.screenY, x: rect.x, y: rect.y };
+  });
+
+  // 对话框拉大小：先钉住左上角——拉右下角时只有右下角跟着指针走，
+  // 不再每帧按立绘中心重新居中、也不再看「下方放不下」就换方位。
   el.resizeHandle.addEventListener("mousedown", (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    const rect = dialogScreenRect();
+    pinDialog(rect.x, rect.y);
     resizing = { x: event.screenX, y: event.screenY, w: dialogW, h: dialogH };
   });
   window.addEventListener("mousemove", (event) => {
+    if (moving) {
+      pinDialog(moving.x + (event.screenX - moving.startX), moving.y + (event.screenY - moving.startY));
+      return;
+    }
     if (!resizing) return;
     const maxW = Math.max(DIALOG_MIN_W, (window.screen.availWidth || 1280) - 20);
     const maxH = Math.max(DIALOG_MIN_H, (window.screen.availHeight || 720) - 20);
@@ -1070,6 +1154,7 @@ function bindDialogEvents() {
     }
   });
   window.addEventListener("mouseup", () => {
+    if (moving) moving = null;
     if (!resizing) return;
     resizing = null;
   });

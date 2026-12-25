@@ -91,6 +91,9 @@ let currentLayout = null;
 let layoutSizes = { bubble: null, summary: null };
 let dialogOpen = false;
 let dialogSize = { w: geometry.DIALOG_DEFAULT_W, h: geometry.DIALOG_DEFAULT_H };
+// 用户手动拖过的对话框左上角（屏幕坐标）；null = 自动贴立绘（按方位择优）。
+// 拖标题栏或拉右下角时由 renderer 发来，对话框关掉/重开/换包/探头时清掉。
+let dialogPin = null;
 
 // 命中与状态机
 let currentMask = null; // { actionId, frameIndex, width, height, bits }
@@ -579,6 +582,7 @@ function relayout() {
       bubble: dialogOpen ? null : layoutSizes.bubble,
       summary: dialogOpen ? layoutSizes.summary : null,
       dialog: dialogOpen ? dialogSize : null,
+      dialogPin: dialogOpen ? dialogPin : null,
       free: flags.dragging === true,
     });
   }
@@ -640,6 +644,7 @@ function applySettings(next) {
     // 换包/缩放：关闭菜单与对话框、丢弃草稿、清 mask 缓存、重算窗口/贴边/溜达范围。
     closeMenu();
     dialogOpen = false;
+    dialogPin = null;
     dialogSize = { w: geometry.DIALOG_DEFAULT_W, h: geometry.DIALOG_DEFAULT_H };
     layoutSizes = { bubble: null, summary: null };
     currentMask = null;
@@ -787,6 +792,7 @@ function enterPeek(info) {
   };
   if (dialogOpen) {
     dialogOpen = false;
+    dialogPin = null;
     sendToRenderer("pet:close-dialog", { reason: "peek" });
   }
   if (menuOpen) closeMenu();
@@ -1046,9 +1052,20 @@ ipcMain.on("pet:measure", (_event, payload) => {
   layoutSizes.summary = clean(payload.summary);
   const dialog = clean(payload.dialog);
   if (dialog) {
+    // 失败路径：尺寸夹到当前屏工作区（换屏/缩放/异常输入报来超大值时，
+    // 别让 renderer 的 dialogW 和这里存的 dialogSize、和 computeLayout 再夹一次的结果三者对不上）。
+    let area = null;
+    try {
+      const display = dialogPin
+        ? screen.getDisplayNearestPoint({ x: dialogPin.x, y: dialogPin.y })
+        : displayForAnchor();
+      area = display && display.workArea;
+    } catch { area = null; }
+    const maxW = area ? Math.max(geometry.DIALOG_MIN_W, area.width) : Number.MAX_SAFE_INTEGER;
+    const maxH = area ? Math.max(geometry.DIALOG_MIN_H, area.height) : Number.MAX_SAFE_INTEGER;
     dialogSize = {
-      w: Math.max(geometry.DIALOG_MIN_W, dialog.w),
-      h: Math.max(geometry.DIALOG_MIN_H, dialog.h),
+      w: Math.min(Math.max(geometry.DIALOG_MIN_W, dialog.w), maxW),
+      h: Math.min(Math.max(geometry.DIALOG_MIN_H, dialog.h), maxH),
     };
   }
   relayout();
@@ -1074,8 +1091,36 @@ ipcMain.on("pet:sprite-state", (_event, payload) => {
 });
 
 ipcMain.on("pet:dialog-state", (_event, payload) => {
-  dialogOpen = !!(payload && payload.open === true);
+  const nextOpen = !!(payload && payload.open === true);
+  // 关闭时、以及每次重新打开时，都丢掉手动位置，回到自动贴立绘。
+  if (!nextOpen || !dialogOpen) dialogPin = null;
+  dialogOpen = nextOpen;
   relayout();
+});
+
+// 手动放置对话框（拖标题栏移动 / 拉右下角改尺寸时钉住左上角）。payload 为 null 表示放手回自动布局。
+ipcMain.on("pet:dialog-pin", (_event, payload) => {
+  if (payload === null || payload === undefined) {
+    dialogPin = null;
+  } else if (payload && typeof payload === "object") {
+    const x = Number(payload.x);
+    const y = Number(payload.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return; // 坏数据忽略，沿用原状态
+    // 夹到所有屏幕工作区的并集里：异常大的数值（1e308 之类）别原样传给 getDisplayNearestPoint。
+    let cx = Math.round(x);
+    let cy = Math.round(y);
+    try {
+      const union = geometry.workAreaUnion(screen.getAllDisplays().map((item) => ({ workArea: item.workArea })));
+      if (union) {
+        cx = clamp(cx, union.x, union.x + union.width);
+        cy = clamp(cy, union.y, union.y + union.height);
+      }
+    } catch { /* 取不到屏幕信息就按原值存 */ }
+    dialogPin = { x: cx, y: cy };
+  } else {
+    return;
+  }
+  if (dialogOpen) relayout();
 });
 
 ipcMain.on("pet:drag-start", () => {

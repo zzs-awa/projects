@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld("pet", {
   measure: (payload) => ipcRenderer.send("pet:measure", payload),
   spriteState: (payload) => ipcRenderer.send("pet:sprite-state", payload),
   dialogState: (payload) => ipcRenderer.send("pet:dialog-state", payload),
+  dialogPin: (payload) => ipcRenderer.send("pet:dialog-pin", payload),
   dragStart: () => ipcRenderer.send("pet:drag-start"),
   dragEnd: () => ipcRenderer.send("pet:drag-end"),
   restorePeek: () => ipcRenderer.send("pet:peek-restore"),

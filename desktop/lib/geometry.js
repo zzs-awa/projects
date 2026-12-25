@@ -61,6 +61,7 @@ function normalizeWorkArea(area) {
  * @param {{w:number,h:number}|null} [input.bubble] 展开态气泡尺寸（对话框关闭时）
  * @param {{w:number,h:number}|null} [input.summary] 折叠单行摘要尺寸（对话框打开时）
  * @param {{w:number,h:number}|null} [input.dialog] 对话框尺寸（打开时）
+ * @param {{x:number,y:number}|null} [input.dialogPin] 用户手动钉住的对话框左上角（屏幕坐标）：有就不再按立绘中心选向，只夹回工作区
  * @param {boolean} [input.free] 拖动中：立绘与窗口不夹回工作区，允许拖出桌面
  */
 function computeLayout(input) {
@@ -95,6 +96,20 @@ function computeLayout(input) {
       Math.max(Math.round(Number(input.dialog.h) || DIALOG_DEFAULT_H), DIALOG_MIN_H),
       workArea.height,
     );
+    const pin = input.dialogPin;
+    const pinX = pin && typeof pin === "object" ? Number(pin.x) : NaN;
+    const pinY = pin && typeof pin === "object" ? Number(pin.y) : NaN;
+    if (Number.isFinite(pinX) && Number.isFinite(pinY)) {
+      // 手动钉住的对话框（拖标题栏或拉右下角）：左上角固定，只夹回工作区；
+      // 不按立绘中心重新居中，也不切换方位——尺寸怎么变，指针压住的那个角都跟着走。
+      dialogRect = {
+        x: clamp(Math.round(pinX), workArea.x, Math.max(workArea.x, waRight - dw)),
+        y: clamp(Math.round(pinY), workArea.y, Math.max(workArea.y, waBottom - dh)),
+        width: dw,
+        height: dh,
+      };
+      direction = "pinned";
+    } else {
     const centerX = () => clamp(Math.round(spriteScreen.x + sw / 2 - dw / 2), workArea.x, Math.max(workArea.x, waRight - dw));
     const centerY = () => clamp(Math.round(spriteScreen.y + sh / 2 - dh / 2), workArea.y, Math.max(workArea.y, waBottom - dh));
     const tryDir = (dir) => {
@@ -128,6 +143,7 @@ function computeLayout(input) {
       }
       dialogRect = best.rect;
       direction = best.dir;
+    }
     }
     parts.push(dialogRect);
 
